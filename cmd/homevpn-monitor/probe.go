@@ -10,10 +10,12 @@ import (
 	"net/url"
 	"os"
 	"time"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
 type probeOptions struct {
-	outbound xrayOutbound
+	outbound vless.Outbound
 	target   *url.URL
 	xray     string
 	timeout  time.Duration

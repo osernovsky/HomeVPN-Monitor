@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
 const (
@@ -19,7 +21,7 @@ const (
 	socksUser = "homevpn"
 )
 
-func writeClientConfig(dir string, outbound xrayOutbound, proxy socksProxy) (string, error) {
+func writeClientConfig(dir string, outbound vless.Outbound, proxy socksProxy) (string, error) {
 	// The URI supplies only one VLESS outbound. The listener is generated here.
 	config := map[string]any{
 		"log": map[string]string{"access": "none", "error": "none", "loglevel": "none"},
@@ -33,7 +35,7 @@ func writeClientConfig(dir string, outbound xrayOutbound, proxy socksProxy) (str
 				"udp":   false,
 			},
 		}},
-		"outbounds": []xrayOutbound{outbound},
+		"outbounds": []vless.Outbound{outbound},
 	}
 	data, err := json.Marshal(config)
 	if err != nil {

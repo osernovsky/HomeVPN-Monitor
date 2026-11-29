@@ -81,4 +81,4 @@ jobs:
           fi
 
       - name: Build CLI
-        run: go build -o "$RUNNER_TEMP/homevpn-monitor" ./cmd/homevpn-monitor
+        run: go build -o "$RUNNER_TEMP/" ./cmd/...

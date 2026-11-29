@@ -19,6 +19,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
 const syntheticID = "00000000-0000-4000-8000-000000000003"
@@ -36,11 +39,11 @@ func TestCLIRejectsSecretInArguments(t *testing.T) {
 func TestClientConfig(t *testing.T) {
 	dir := t.TempDir()
 	source := writeFixture(t, dir, "node.txt", syntheticLink(12345, "type=tcp")+"\n", 0o600)
-	uri, err := readPrivateText(source)
+	uri, err := privateinput.ReadFile(source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	outbound, err := parseVLESS(uri)
+	outbound, err := vless.Parse(uri)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +69,8 @@ func TestClientConfig(t *testing.T) {
 				UDP  bool   `json:"udp"`
 			} `json:"settings"`
 		} `json:"inbounds"`
-		Outbounds []xrayOutbound  `json:"outbounds"`
-		Routing   json.RawMessage `json:"routing"`
+		Outbounds []vless.Outbound `json:"outbounds"`
+		Routing   json.RawMessage  `json:"routing"`
 	}
 	if err := json.Unmarshal(data, &config); err != nil {
 		t.Fatal(err)
@@ -87,7 +90,7 @@ func TestClientConfig(t *testing.T) {
 	if err := os.Chmod(source, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readPrivateText(source); err == nil {
+	if _, err := privateinput.ReadFile(source); err == nil {
 		t.Fatal("expected rejection of a URI file readable by other users")
 	}
 }
@@ -248,7 +251,7 @@ func syntheticOptions(t *testing.T, binary string, port int, network string, han
 printf '%s\n' "$$" > "$HOMEVPN_TEST_XRAY_PID_FILE"
 exec "$HOMEVPN_TEST_XRAY_BINARY" "$@"
 `, 0o700)
-	outbound, err := parseVLESS(syntheticLink(port, "type=tcp"))
+	outbound, err := vless.Parse(syntheticLink(port, "type=tcp"))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
 const usage = `Usage: homevpn-monitor -vless-file FILE (-url HTTPS_URL | -url-file FILE) [-xray PATH] [-timeout 15s]
@@ -50,7 +53,7 @@ func runCLI(ctx context.Context, args []string, input io.Reader, output io.Write
 		return writeResult(output, failure("invalid_arguments"), 2)
 	}
 	if *targetFile != "" {
-		text, err := readPrivateText(*targetFile)
+		text, err := privateinput.ReadFile(*targetFile)
 		if err != nil {
 			return writeResult(output, failure("invalid_arguments"), 2)
 		}
@@ -65,15 +68,15 @@ func runCLI(ctx context.Context, args []string, input io.Reader, output io.Write
 
 	var uri string
 	if *linkFile == "-" {
-		uri, err = readSingleLine(input)
+		uri, err = privateinput.Read(input)
 	} else {
-		uri, err = readPrivateText(*linkFile)
+		uri, err = privateinput.ReadFile(*linkFile)
 	}
 	if err != nil {
 		return writeResult(output, probeFailure(ctx, "invalid_vless"), 1)
 	}
-	outbound, err := parseVLESS(uri)
-	if err == errUnsupportedVLESS {
+	outbound, err := vless.Parse(uri)
+	if err == vless.ErrUnsupported {
 		return writeResult(output, probeFailure(ctx, "unsupported_vless"), 1)
 	}
 	if err != nil {

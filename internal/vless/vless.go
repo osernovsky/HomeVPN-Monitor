@@ -1,34 +1,31 @@
-package main
+// Package vless parses links and produces Xray outbound settings.
+package vless
 
 import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"net"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 )
 
-const maxInputSize = 64 << 10
-
 var (
-	errInvalidVLESS     = errors.New("invalid VLESS URI")
-	errUnsupportedVLESS = errors.New("unsupported VLESS option")
+	ErrInvalid     = errors.New("invalid VLESS URI")
+	ErrUnsupported = errors.New("unsupported VLESS option")
 )
 
-type xrayOutbound struct {
+type Outbound struct {
 	Protocol       string         `json:"protocol"`
-	Settings       vlessSettings  `json:"settings"`
+	Settings       Settings       `json:"settings"`
 	StreamSettings map[string]any `json:"streamSettings"`
 }
 
-type vlessSettings struct {
+type Settings struct {
 	Address    string `json:"address"`
 	Port       uint16 `json:"port"`
 	ID         string `json:"id"`
@@ -36,77 +33,65 @@ type vlessSettings struct {
 	Flow       string `json:"flow,omitempty"`
 }
 
-func readPrivateText(path string) (string, error) {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return "", errInvalidVLESS
-	}
-	file, err := os.Open(path)
+type link struct {
+	name, id, address string
+	port              uint16
+	params            vlessParams
+}
+
+func Parse(raw string) (Outbound, error) {
+	uri, err := parseLink(raw)
 	if err != nil {
-		return "", err
+		return Outbound{}, err
 	}
-	defer file.Close()
-	info, err = file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
-		return "", errInvalidVLESS
-	}
-	return readSingleLine(file)
+	return uri.outbound(uri.params)
 }
 
-func readSingleLine(input io.Reader) (string, error) {
-	data, err := io.ReadAll(io.LimitReader(input, maxInputSize+1))
-	if err != nil || len(data) > maxInputSize {
-		return "", errInvalidVLESS
+func parseLink(raw string) (link, error) {
+	uri, err := url.Parse(raw)
+	if err != nil || uri.Scheme != "vless" || uri.User == nil || (uri.Path != "" && uri.Path != "/") {
+		return link{}, ErrInvalid
 	}
-	line := strings.TrimSpace(string(data))
-	if line == "" || !utf8.ValidString(line) || strings.IndexFunc(line, unicode.IsControl) >= 0 {
-		return "", errInvalidVLESS
-	}
-	return line, nil
-}
-
-func parseVLESS(raw string) (xrayOutbound, error) {
-	link, err := url.Parse(raw)
-	if err != nil || link.Scheme != "vless" || link.User == nil || (link.Path != "" && link.Path != "/") {
-		return xrayOutbound{}, errInvalidVLESS
-	}
-	id, address := link.User.Username(), link.Hostname()
-	port, err := strconv.ParseUint(link.Port(), 10, 16)
-	_, hasPassword := link.User.Password()
+	id, address := uri.User.Username(), uri.Hostname()
+	port, err := strconv.ParseUint(uri.Port(), 10, 16)
+	_, hasPassword := uri.User.Password()
 	if err != nil || port == 0 || !validVLESSID(id) || !validNodeHost(address) || hasPassword {
-		return xrayOutbound{}, errInvalidVLESS
+		return link{}, ErrInvalid
 	}
-	params, err := parseVLESSParams(link.RawQuery)
+	params, err := parseVLESSParams(uri.RawQuery)
 	if err != nil {
-		return xrayOutbound{}, err
+		return link{}, err
 	}
+	return link{name: uri.Fragment, id: id, address: address, port: uint16(port), params: params}, nil
+}
 
+func (uri link) outbound(params vlessParams) (Outbound, error) {
 	encryption := params.take("encryption", "none")
 	if encryption != "none" && !strings.HasPrefix(encryption, "mlkem768x25519plus.") {
-		return xrayOutbound{}, errUnsupportedVLESS
+		return Outbound{}, ErrUnsupported
 	}
 	flow := params.take("flow", "")
 	network := params.take("type", "tcp")
 	security := params.take("security", "none")
 	stream, err := vlessTransport(params, network)
 	if err != nil {
-		return xrayOutbound{}, err
+		return Outbound{}, err
 	}
 	if flow != "" && ((flow != "xtls-rprx-vision" && flow != "xtls-rprx-vision-udp443") ||
 		stream["network"] != "raw" || (security != "tls" && security != "reality")) {
-		return xrayOutbound{}, errUnsupportedVLESS
+		return Outbound{}, ErrUnsupported
 	}
-	if err := setVLESSSecurity(stream, params, security, address); err != nil {
-		return xrayOutbound{}, err
+	if err := setVLESSSecurity(stream, params, security, uri.address); err != nil {
+		return Outbound{}, err
 	}
 	if len(params) != 0 {
-		return xrayOutbound{}, errUnsupportedVLESS
+		return Outbound{}, ErrUnsupported
 	}
 
-	return xrayOutbound{
+	return Outbound{
 		Protocol: "vless",
-		Settings: vlessSettings{
-			Address: address, Port: uint16(port), ID: id, Encryption: encryption, Flow: flow,
+		Settings: Settings{
+			Address: uri.address, Port: uri.port, ID: uri.id, Encryption: encryption, Flow: flow,
 		},
 		StreamSettings: stream,
 	}, nil
@@ -139,12 +124,12 @@ type vlessParams map[string]string
 func parseVLESSParams(raw string) (vlessParams, error) {
 	query, err := url.ParseQuery(raw)
 	if err != nil {
-		return nil, errInvalidVLESS
+		return nil, ErrInvalid
 	}
 	params := make(vlessParams, len(query))
 	for key, values := range query {
 		if len(values) != 1 || !utf8.ValidString(values[0]) || strings.IndexFunc(values[0], unicode.IsControl) >= 0 {
-			return nil, errInvalidVLESS
+			return nil, ErrInvalid
 		}
 		params[key] = values[0]
 	}
@@ -163,13 +148,13 @@ func vlessTransport(params vlessParams, network string) (map[string]any, error) 
 	switch network {
 	case "tcp", "raw":
 		if header := params.take("headerType", "none"); header != "" && header != "none" {
-			return nil, errUnsupportedVLESS
+			return nil, ErrUnsupported
 		}
 		return map[string]any{"network": "raw"}, nil
 	case "ws":
 		path := params.take("path", "/")
 		if !strings.HasPrefix(path, "/") {
-			return nil, errInvalidVLESS
+			return nil, ErrInvalid
 		}
 		return map[string]any{"network": "ws", "wsSettings": map[string]string{
 			"path": path, "host": params.take("host", ""),
@@ -177,7 +162,7 @@ func vlessTransport(params vlessParams, network string) (map[string]any, error) 
 	case "grpc":
 		mode := params.take("mode", "gun")
 		if mode != "gun" && mode != "multi" {
-			return nil, errUnsupportedVLESS
+			return nil, ErrUnsupported
 		}
 		return map[string]any{"network": "grpc", "grpcSettings": map[string]any{
 			"serviceName": params.take("serviceName", ""),
@@ -191,31 +176,31 @@ func vlessTransport(params vlessParams, network string) (map[string]any, error) 
 		}
 		return map[string]any{"network": "xhttp", "xhttpSettings": options}, nil
 	default:
-		return nil, errUnsupportedVLESS
+		return nil, ErrUnsupported
 	}
 }
 
 func vlessXHTTP(params vlessParams) (map[string]any, error) {
 	path := params.take("path", "/")
 	if !strings.HasPrefix(path, "/") {
-		return nil, errInvalidVLESS
+		return nil, ErrInvalid
 	}
 	mode := params.take("mode", "auto")
 	switch mode {
 	case "auto", "packet-up", "stream-up", "stream-one":
 	default:
-		return nil, errUnsupportedVLESS
+		return nil, ErrUnsupported
 	}
 	options := map[string]any{"path": path, "host": params.take("host", ""), "mode": mode}
 	if raw := params.take("extra", ""); raw != "" {
 		var extra map[string]json.RawMessage
 		if json.Unmarshal([]byte(raw), &extra) != nil || extra == nil {
-			return nil, errInvalidVLESS
+			return nil, ErrInvalid
 		}
 		for key := range extra {
 			switch strings.ToLower(key) {
 			case "downloadsettings", "extra":
-				return nil, errUnsupportedVLESS
+				return nil, ErrUnsupported
 			}
 		}
 		// Xray takes host, path and mode from the outer XHTTP settings.
@@ -227,7 +212,7 @@ func vlessXHTTP(params vlessParams) (map[string]any, error) {
 func setVLESSSecurity(stream map[string]any, params vlessParams, security, address string) error {
 	for _, key := range []string{"allowInsecure", "insecure"} {
 		if value := params.take(key, "false"); value != "0" && value != "false" {
-			return errUnsupportedVLESS
+			return ErrUnsupported
 		}
 	}
 	stream["security"] = security
@@ -237,7 +222,7 @@ func setVLESSSecurity(stream map[string]any, params vlessParams, security, addre
 	case "tls":
 		sni, fingerprint := params.take("sni", address), params.take("fp", "chrome")
 		if !validNodeHost(sni) || fingerprint == "" {
-			return errInvalidVLESS
+			return ErrInvalid
 		}
 		options := map[string]any{
 			"serverName": sni, "fingerprint": fingerprint,
@@ -249,7 +234,7 @@ func setVLESSSecurity(stream map[string]any, params vlessParams, security, addre
 			protocols := strings.Split(alpn, ",")
 			for _, protocol := range protocols {
 				if protocol == "" || strings.IndexFunc(protocol, unicode.IsSpace) >= 0 {
-					return errInvalidVLESS
+					return ErrInvalid
 				}
 			}
 			options["alpn"] = protocols
@@ -258,7 +243,7 @@ func setVLESSSecurity(stream map[string]any, params vlessParams, security, addre
 		return nil
 	case "reality":
 		if stream["network"] == "ws" {
-			return errUnsupportedVLESS
+			return ErrUnsupported
 		}
 		sni, fingerprint := params.take("sni", address), params.take("fp", "")
 		key, shortID := params.take("pbk", ""), params.take("sid", "")
@@ -266,7 +251,7 @@ func setVLESSSecurity(stream map[string]any, params vlessParams, security, addre
 		decodedID, idErr := hex.DecodeString(shortID)
 		if !validNodeHost(sni) || fingerprint == "" || keyErr != nil || len(decodedKey) != 32 ||
 			idErr != nil || len(decodedID) > 8 {
-			return errInvalidVLESS
+			return ErrInvalid
 		}
 		stream["realitySettings"] = map[string]string{
 			"serverName": sni, "fingerprint": fingerprint, "password": key, "shortId": shortID,
@@ -274,6 +259,6 @@ func setVLESSSecurity(stream map[string]any, params vlessParams, security, addre
 		}
 		return nil
 	default:
-		return errUnsupportedVLESS
+		return ErrUnsupported
 	}
 }

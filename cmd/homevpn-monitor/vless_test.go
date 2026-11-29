@@ -12,6 +12,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
 const syntheticPacketUpExtra = `{
@@ -47,11 +49,11 @@ func TestParseVLESSReality(t *testing.T) {
 		"encryption=none&security=reality&type=tcp&flow=xtls-rprx-vision&" +
 		"sni=node.example.invalid&fp=firefox&pbk=" + key +
 		"&sid=0123abcd&spx=%2Fprobe%3Fx%3Da%2Bb#%F0%9F%8C%90%20Test"
-	out, err := parseVLESS(link)
+	out, err := vless.Parse(link)
 	if err != nil {
 		t.Fatal(err)
 	}
-	expectedNode := vlessSettings{
+	expectedNode := vless.Settings{
 		Address: "2001:db8::9", Port: 2053, ID: syntheticID, Encryption: "none", Flow: "xtls-rprx-vision",
 	}
 	if out.Protocol != "vless" || out.Settings != expectedNode {
@@ -70,7 +72,7 @@ func TestParseVLESSOtherTransports(t *testing.T) {
 	t.Run("XHTTP", func(t *testing.T) {
 		raw := "type=xhttp&path=%2Fdemo%2520path&host=edge.example.invalid&mode=stream-up&" +
 			"extra=" + url.QueryEscape(`{"path":"/demo%20path","xPaddingBytes":"100-120","noGRPCHeader":true}`)
-		out, err := parseVLESS(syntheticLink(443, raw))
+		out, err := vless.Parse(syntheticLink(443, raw))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +88,7 @@ func TestParseVLESSOtherTransports(t *testing.T) {
 		}
 	})
 	t.Run("gRPC", func(t *testing.T) {
-		out, err := parseVLESS(syntheticLink(443, "type=grpc&mode=multi&serviceName=%2Ffoo%2Fproto&authority=grpc.example.invalid"))
+		out, err := vless.Parse(syntheticLink(443, "type=grpc&mode=multi&serviceName=%2Ffoo%2Fproto&authority=grpc.example.invalid"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,7 +99,7 @@ func TestParseVLESSOtherTransports(t *testing.T) {
 		}
 	})
 	t.Run("WebSocket and TLS", func(t *testing.T) {
-		out, err := parseVLESS(syntheticLink(443,
+		out, err := vless.Parse(syntheticLink(443,
 			"type=ws&path=%2Fsocket%3Fed%3D2560&host=ws.example.invalid&security=tls&"+
 				"sni=tls.example.invalid&alpn=http%2F1.1&fp=firefox&ech=demo%2Btest&pcs=demo&vcn=tls.example.invalid"))
 		if err != nil {
@@ -122,23 +124,23 @@ func TestParseVLESSRejectsMalformedOrUnsupported(t *testing.T) {
 		input string
 		want  error
 	}{
-		{"scheme", "https://example.invalid", errInvalidVLESS},
-		{"missing port", "vless://user@example.invalid", errInvalidVLESS},
-		{"out-of-range port", syntheticLink(65536, "type=tcp"), errInvalidVLESS},
-		{"password in userinfo", "vless://user:password@example.invalid:443", errInvalidVLESS},
-		{"duplicate option", syntheticLink(443, "type=tcp&type=ws"), errInvalidVLESS},
-		{"broken escape", syntheticLink(443, "type=ws&path=%xx"), errInvalidVLESS},
-		{"bad short ID", syntheticLink(443, expectedReality+"&sid=abc"), errInvalidVLESS},
-		{"missing REALITY password", syntheticLink(443, "security=reality&fp=firefox"), errInvalidVLESS},
-		{"wrong transport for REALITY", syntheticLink(443, "type=ws&"+expectedReality), errUnsupportedVLESS},
-		{"wrong transport for Vision", syntheticLink(443, "type=xhttp&flow=xtls-rprx-vision&"+expectedReality), errUnsupportedVLESS},
-		{"TLS skipping verification", syntheticLink(443, "security=tls&allowInsecure=1"), errUnsupportedVLESS},
-		{"unknown mode", syntheticLink(443, "type=grpc&mode=invalid"), errUnsupportedVLESS},
-		{"XHTTP second endpoint", syntheticLink(443, "type=xhttp&extra="+url.QueryEscape(`{"DownloadSettings":{}}`)), errUnsupportedVLESS},
+		{"scheme", "https://example.invalid", vless.ErrInvalid},
+		{"missing port", "vless://user@example.invalid", vless.ErrInvalid},
+		{"out-of-range port", syntheticLink(65536, "type=tcp"), vless.ErrInvalid},
+		{"password in userinfo", "vless://user:password@example.invalid:443", vless.ErrInvalid},
+		{"duplicate option", syntheticLink(443, "type=tcp&type=ws"), vless.ErrInvalid},
+		{"broken escape", syntheticLink(443, "type=ws&path=%xx"), vless.ErrInvalid},
+		{"bad short ID", syntheticLink(443, expectedReality+"&sid=abc"), vless.ErrInvalid},
+		{"missing REALITY password", syntheticLink(443, "security=reality&fp=firefox"), vless.ErrInvalid},
+		{"wrong transport for REALITY", syntheticLink(443, "type=ws&"+expectedReality), vless.ErrUnsupported},
+		{"wrong transport for Vision", syntheticLink(443, "type=xhttp&flow=xtls-rprx-vision&"+expectedReality), vless.ErrUnsupported},
+		{"TLS skipping verification", syntheticLink(443, "security=tls&allowInsecure=1"), vless.ErrUnsupported},
+		{"unknown mode", syntheticLink(443, "type=grpc&mode=invalid"), vless.ErrUnsupported},
+		{"XHTTP second endpoint", syntheticLink(443, "type=xhttp&extra="+url.QueryEscape(`{"DownloadSettings":{}}`)), vless.ErrUnsupported},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if _, err := parseVLESS(test.input); !errors.Is(err, test.want) {
+			if _, err := vless.Parse(test.input); !errors.Is(err, test.want) {
 				t.Fatalf("expected %v, got %v", test.want, err)
 			}
 		})
@@ -174,7 +176,7 @@ func TestXrayAcceptsGeneratedVLESSConfigs(t *testing.T) {
 		{"WebSocket TLS", "type=ws&path=%2Fdemo%3Fed%3D2560&security=tls&alpn=http%2F1.1"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			out, err := parseVLESS(syntheticLink(12443, test.query))
+			out, err := vless.Parse(syntheticLink(12443, test.query))
 			if err != nil {
 				t.Fatal(err)
 			}
