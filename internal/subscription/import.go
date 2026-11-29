@@ -47,7 +47,13 @@ type Importer struct {
 }
 
 func NewImporter() *Importer {
-	return newImporter(nil, defaultTimeout, maxBodyBytes)
+	return NewImporterWithRoots(nil)
+}
+
+// NewImporterWithRoots uses the given certificate roots, or the system roots
+// when roots is nil. All requests still verify the peer and its hostname.
+func NewImporterWithRoots(roots *x509.CertPool) *Importer {
+	return newImporter(roots, defaultTimeout, maxBodyBytes)
 }
 
 func newImporter(roots *x509.CertPool, timeout time.Duration, maxBytes int64) *Importer {
