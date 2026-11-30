@@ -112,3 +112,46 @@ CGO_ENABLED=0 go vet ./...
 CGO_ENABLED=0 HOMEVPN_TEST_XRAY=/path/to/xray go test -count=1 ./...
 CGO_ENABLED=0 go build -o bin/ ./cmd/...
 ```
+
+## Периодический мониторинг
+
+На DEV собери CLI и выполни первый ручной импорт. Используй приватный файл
+URL подписки с правами `0600` и постоянный каталог состояния вне Git.
+
+```bash
+CGO_ENABLED=0 go build -o bin/ ./cmd/...
+state_dir="$HOME/.local/state/homevpn-monitor"
+xray_bin="$HOME/.local/opt/xray-v26.11.9/xray"
+bin/homevpn-import -state-dir "$state_dir" -subscription default \
+  -url-file "$HOME/.config/homevpn-monitor/subscription.url"
+```
+
+Для одного разрешённого цикла на DEV используй `-once`. Постоянный режим
+запускается той же командой без `-once`.
+
+```bash
+bin/homevpn-watch -state-dir "$state_dir" -subscription default -xray "$xray_bin" -once
+bin/homevpn-watch -state-dir "$state_dir" -subscription default -xray "$xray_bin" \
+  -interval 5m -parallel 3 -timeout 10s \
+  -control-url https://yandex.ru/internet/ -vpn-url https://youtube.com/
+```
+
+Останови процесс в терминале через Ctrl+C или отправь ему SIGTERM из другой
+сессии. Планировщик отменит запросы, завершит дочерние процессы Xray и удалит
+их временные каталоги. Повторный запуск с тем же `-state-dir`, подпиской и
+VPN-целью продолжает накопление статистики. Для целей с параметрами запроса
+используй `-control-url-file` или `-vpn-url-file` с файлами `0600`.
+
+Чтобы обновить подписку при работающем мониторинге, открой второй терминал.
+Эта команда читает сохранённый URL. Для смены URL добавь `-url-file`.
+
+```bash
+bin/homevpn-import -state-dir "$HOME/.local/state/homevpn-monitor" -subscription default
+```
+
+Каждый цикл выводит одну строку JSON с количеством активных узлов, проверок,
+отказов, исключённых результатов, записей SQLite, длительностью и числом
+пропущенных запусков. `checked` учитывает проверки, начавшие HTTPS-запрос.
+`stored` показывает число записанных наблюдений. `-once` возвращает код `0`
+для завершённого цикла и код `1` при проблеме контроля, ядра или хранилища.
+Код `2` означает ошибку аргументов.

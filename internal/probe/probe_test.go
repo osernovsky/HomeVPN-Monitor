@@ -1,12 +1,16 @@
-package main
+package probe
 
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -25,16 +28,6 @@ import (
 )
 
 const syntheticID = "00000000-0000-4000-8000-000000000003"
-
-func TestCLIRejectsSecretInArguments(t *testing.T) {
-	var output bytes.Buffer
-	code := runCLI(t.Context(), []string{
-		"-vless-file", "-", "-url", "https://example.invalid/?token=synthetic-only",
-	}, strings.NewReader(""), &output)
-	if code != 2 || output.String() != "{\"status\":\"error\",\"error_category\":\"invalid_arguments\"}\n" {
-		t.Fatal("expected only an anonymous argument error")
-	}
-}
 
 func TestClientConfig(t *testing.T) {
 	dir := t.TempDir()
@@ -104,13 +97,13 @@ func TestXrayProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	port := startSyntheticServer(t, binary)
+	port := startSyntheticServer(t, binary, "raw", "")
 
 	t.Run("success", func(t *testing.T) {
 		opts := syntheticOptions(t, binary, port, "raw", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})
-		result := runProbe(t.Context(), opts)
+		result := runSyntheticProbe(t.Context(), opts)
 		assertResult(t, result, "")
 		assertCleanup(t)
 	})
@@ -119,7 +112,7 @@ func TestXrayProbe(t *testing.T) {
 		opts := syntheticOptions(t, binary, port, "raw", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		})
-		assertResult(t, runProbe(t.Context(), opts), "http_status")
+		assertResult(t, runSyntheticProbe(t.Context(), opts), "http_status")
 		assertCleanup(t)
 	})
 
@@ -127,7 +120,7 @@ func TestXrayProbe(t *testing.T) {
 		requested := make(chan struct{}, 1)
 		opts := syntheticOptions(t, binary, port, "raw", waitForCancellation(requested))
 		opts.timeout = 3 * time.Second
-		assertResult(t, runProbe(t.Context(), opts), "timeout")
+		assertResult(t, runSyntheticProbe(t.Context(), opts), "timeout")
 		select {
 		case <-requested:
 		default:
@@ -141,8 +134,8 @@ func TestXrayProbe(t *testing.T) {
 		opts := syntheticOptions(t, binary, port, "raw", waitForCancellation(requested))
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		result := make(chan probeResult, 1)
-		go func() { result <- runProbe(ctx, opts) }()
+		result := make(chan Result, 1)
+		go func() { result <- runSyntheticProbe(ctx, opts) }()
 		select {
 		case <-requested:
 			cancel()
@@ -164,7 +157,29 @@ func TestXrayProbe(t *testing.T) {
 		opts := syntheticOptions(t, binary, port, "synthetic-invalid-transport", func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 		})
-		assertResult(t, runProbe(t.Context(), opts), "xray_start")
+		assertResult(t, runSyntheticProbe(t.Context(), opts), "xray_start")
+		assertCleanup(t)
+	})
+
+	t.Run("unexpected process exit after SOCKS readiness", func(t *testing.T) {
+		requested := make(chan struct{}, 1)
+		opts := syntheticOptions(t, binary, port, "raw", waitForCancellation(requested))
+		result := make(chan Result, 1)
+		go func() { result <- runSyntheticProbe(t.Context(), opts) }()
+		select {
+		case <-requested:
+			if err := syscall.Kill(fixturePID(t), syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("probe did not reach the TLS handler")
+		}
+		select {
+		case result := <-result:
+			assertResult(t, result, XrayStart)
+		case <-time.After(2 * time.Second):
+			t.Fatal("probe did not return after Xray exited")
+		}
 		assertCleanup(t)
 	})
 
@@ -178,15 +193,130 @@ func TestXrayProbe(t *testing.T) {
 			hits.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 		})
-		assertResult(t, runProbe(t.Context(), opts), "https_request")
+		assertResult(t, runSyntheticProbe(t.Context(), opts), "https_request")
 		if got := hits.Load(); got != 0 {
 			t.Fatalf("target received %d direct requests with the VLESS endpoint unavailable", got)
 		}
 		assertCleanup(t)
 	})
+
+	t.Run("private WebSocket without transport security", func(t *testing.T) {
+		port := startSyntheticServer(t, binary, "ws", "")
+		opts := syntheticOptions(t, binary, port, "ws", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+		assertResult(t, runSyntheticProbe(t.Context(), opts), OK)
+		assertCleanup(t)
+	})
+
+	t.Run("YouTube redirects stay inside the tunnel", func(t *testing.T) {
+		testYouTubeRedirects(t, binary)
+	})
+
+	t.Run("inherited Xray configuration is ignored", func(t *testing.T) {
+		badDir := t.TempDir()
+		writeFixture(t, badDir, "invalid.json", "synthetic-not-json", 0o600)
+		t.Setenv("XRAY_LOCATION_CONFDIR", badDir)
+		t.Setenv("xray.location.confdir", badDir)
+		if code := (Engine{Binary: binary}).Health(t.Context()); code != OK {
+			t.Fatalf("the known config failed with inherited Xray configuration: %v", code)
+		}
+	})
 }
 
-func startSyntheticServer(t *testing.T, binary string) int {
+func testYouTubeRedirects(t *testing.T, binary string) {
+	var requests atomic.Int32
+	handler := func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.Method != http.MethodGet || r.Referer() != "" {
+			t.Error("the test received a non-GET request or a Referer")
+		}
+		switch r.URL.Path {
+		case "/ok":
+			w.Header().Set("Location", "https://www.youtube.com/done")
+			w.WriteHeader(http.StatusMovedPermanently)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done() // A redirect must not wait for the first body.
+		case "/done":
+			if r.Host != "www.youtube.com" {
+				t.Error("redirect did not reach the canonical HTTPS host")
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "/plain":
+			http.Redirect(w, r, "http://www.youtube.com/done", http.StatusFound)
+		case "/other":
+			http.Redirect(w, r, "https://other.example.invalid/done", http.StatusFound)
+		case "/port":
+			http.Redirect(w, r, "https://www.youtube.com:444/done", http.StatusFound)
+		case "/loop":
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		case "/slow":
+			http.Redirect(w, r, "https://www.youtube.com/hang", http.StatusFound)
+		case "/hang":
+			<-r.Context().Done()
+		default:
+			t.Error("unexpected path")
+		}
+	}
+	server := httptest.NewUnstartedServer(http.HandlerFunc(handler))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{youtubeCertificate(t)}}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	port := startSyntheticServer(t, binary, "raw", server.Listener.Addr().String())
+
+	for _, test := range []struct {
+		path     string
+		wantCode Code
+		hits     int32
+	}{
+		{"/ok", OK, 2},
+		{"/plain", HTTPStatus, 1},
+		{"/other", HTTPStatus, 1},
+		{"/port", HTTPStatus, 1},
+		{"/loop", HTTPStatus, 3},
+		{"/slow", Timeout, 2},
+	} {
+		t.Run(test.path[1:], func(t *testing.T) {
+			before := requests.Load()
+			opts := syntheticOptionsForServer(t, binary, port, "raw", server)
+			var err error
+			opts.target, err = url.Parse("https://youtube.com" + test.path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts.redirect = true
+			if test.wantCode == Timeout {
+				opts.timeout = time.Second
+			}
+			assertResult(t, runSyntheticProbe(t.Context(), opts), test.wantCode)
+			if requests.Load()-before != test.hits {
+				t.Fatalf("expected %d requests inside the tunnel", test.hits)
+			}
+			assertCleanup(t)
+		})
+	}
+}
+
+func youtubeCertificate(t *testing.T) tls.Certificate {
+	t.Helper()
+	public, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cert := x509.Certificate{
+		SerialNumber: big.NewInt(1), DNSNames: []string{"youtube.com", "www.youtube.com"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &cert, &cert, public, private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: private}
+}
+
+func startSyntheticServer(t *testing.T, binary, network, redirect string) int {
 	t.Helper()
 	port, err := freeLoopbackPort()
 	if err != nil {
@@ -197,16 +327,16 @@ func startSyntheticServer(t *testing.T, binary string) int {
 		"log":{"loglevel":"none","access":"none","error":"none"},
 		"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
 			"settings":{"decryption":"none","clients":[{"id":%q}]},
-			"streamSettings":{"network":"raw","security":"none"}}],
-		"outbounds":[{"protocol":"freedom","settings":{"finalRules":[
+			"streamSettings":{"network":%q,"security":"none"}}],
+		"outbounds":[{"protocol":"freedom","settings":{"redirect":%q,"finalRules":[
 			{"action":"allow","network":"tcp","ip":["127.0.0.1/32"]},
 			{"action":"block"}
 		]}}]
-	}`, port, syntheticID)
+	}`, port, syntheticID, network, redirect)
 	path := writeFixture(t, t.TempDir(), "server.json", config, 0o600)
-	process, err := startXray(t.Context(), binary, path)
-	if err != nil {
-		t.Fatal(err)
+	process, code := startXray(t.Context(), binary, path)
+	if code != OK {
+		t.Fatal(code)
 	}
 	t.Cleanup(process.stop)
 	timer := time.NewTimer(3 * time.Second)
@@ -237,6 +367,11 @@ func syntheticOptions(t *testing.T, binary string, port int, network string, han
 	t.Helper()
 	tlsServer := httptest.NewTLSServer(handler)
 	t.Cleanup(tlsServer.Close)
+	return syntheticOptionsForServer(t, binary, port, network, tlsServer)
+}
+
+func syntheticOptionsForServer(t *testing.T, binary string, port int, network string, tlsServer *httptest.Server) probeOptions {
+	t.Helper()
 	roots := x509.NewCertPool()
 	roots.AddCert(tlsServer.Certificate())
 	target, err := url.Parse(tlsServer.URL)
@@ -266,14 +401,26 @@ func waitForCancellation(requested chan<- struct{}) http.HandlerFunc {
 	}
 }
 
-func assertResult(t *testing.T, result probeResult, category string) {
+type probeOptions struct {
+	outbound vless.Outbound
+	target   *url.URL
+	xray     string
+	timeout  time.Duration
+	roots    *x509.CertPool
+	redirect bool
+}
+
+func runSyntheticProbe(ctx context.Context, opts probeOptions) Result {
+	checkCtx, cancel := context.WithTimeout(ctx, opts.timeout)
+	defer cancel()
+	return (Engine{Binary: opts.xray, Roots: opts.roots}).VPN(checkCtx, opts.outbound, opts.target, opts.redirect)
+}
+
+func assertResult(t *testing.T, result Result, category Code) {
 	t.Helper()
-	if category == "" {
-		if result.Status != "ok" || result.DurationMS == nil || result.ErrorCategory != "" {
-			t.Fatalf("expected successful timing, got %+v", result)
-		}
-	} else if result.Status != "error" || result.DurationMS != nil || result.ErrorCategory != category {
-		t.Fatalf("expected anonymous %q failure, got %+v", category, result)
+	if result.Code != category || (category == OK && !result.Attempted) ||
+		(category != OK && result.Latency != 0) {
+		t.Fatalf("expected %q, got %+v", category, result)
 	}
 }
 
@@ -283,6 +430,13 @@ func assertCleanup(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Fatal("temporary proxy directory was not removed")
 	}
+	if err := syscall.Kill(fixturePID(t), 0); !errors.Is(err, syscall.ESRCH) {
+		t.Fatal("synthetic Xray process was not reaped")
+	}
+}
+
+func fixturePID(t *testing.T) int {
+	t.Helper()
 	data, err := os.ReadFile(os.Getenv("HOMEVPN_TEST_XRAY_PID_FILE"))
 	if err != nil {
 		t.Fatal(err)
@@ -291,9 +445,7 @@ func assertCleanup(t *testing.T) {
 	if err != nil || pid <= 0 {
 		t.Fatal("invalid synthetic Xray PID")
 	}
-	if err := syscall.Kill(pid, 0); !errors.Is(err, syscall.ESRCH) {
-		t.Fatal("synthetic Xray process was not reaped")
-	}
+	return pid
 }
 
 func writeFixture(t *testing.T, dir, name, content string, mode os.FileMode) string {

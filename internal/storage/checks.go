@@ -36,6 +36,8 @@ const (
 	CategoryControl      ErrorCategory = "control_failed"
 	CategorySetup        ErrorCategory = "setup"
 	CategoryXrayStart    ErrorCategory = "xray_start"
+	CategoryXrayMissing  ErrorCategory = "xray_missing"
+	CategoryXrayValidate ErrorCategory = "xray_validation"
 	CategoryCleanup      ErrorCategory = "cleanup"
 )
 
@@ -67,7 +69,8 @@ func (c Check) valid() bool {
 		return c.ErrorCategory == CategoryCancelled
 	case Infrastructure:
 		switch c.ErrorCategory {
-		case CategoryControl, CategorySetup, CategoryXrayStart, CategoryXrayConfig, CategoryCleanup, CategoryTimeout:
+		case CategoryControl, CategorySetup, CategoryXrayStart, CategoryXrayConfig,
+			CategoryXrayMissing, CategoryXrayValidate, CategoryCleanup, CategoryTimeout:
 			return true
 		}
 	}
@@ -80,7 +83,7 @@ func (s *Store) RecordCheck(ctx context.Context, name, nodeID, target string, ch
 	if !validSubscriptionName(name) || nodeID == "" || !check.valid() {
 		return ErrInvalid
 	}
-	target, err := normalizeTarget(target)
+	target, err := NormalizeTarget(target)
 	if err != nil {
 		return err
 	}

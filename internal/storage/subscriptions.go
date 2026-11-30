@@ -62,6 +62,19 @@ func (s *Store) ActiveNodes(ctx context.Context, name string) ([]subscription.No
 	return loaded.snapshot.Nodes, nil
 }
 
+// NodeActive checks current membership just before dispatching a queued probe.
+func (s *Store) NodeActive(ctx context.Context, name, nodeID string) (bool, error) {
+	if !validSubscriptionName(name) || nodeID == "" {
+		return false, ErrInvalid
+	}
+	var active bool
+	err := s.db.QueryRowContext(ctx, `SELECT active FROM nodes WHERE subscription_name = ? AND config_id = ?`, name, nodeID).Scan(&active)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	return active, dbError(err)
+}
+
 func validSubscriptionName(name string) bool {
 	return strings.TrimSpace(name) != "" && len(name) <= 256 && utf8.ValidString(name) && strings.IndexFunc(name, unicode.IsControl) < 0
 }
