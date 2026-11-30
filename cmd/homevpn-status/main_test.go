@@ -86,7 +86,7 @@ func TestPrivateTargetFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(fixture+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if target, err := readTarget("", path); err != nil || target != fixture {
+	if target, err := status.ReadTarget("", path, ""); err != nil || target != fixture {
 		t.Fatal("a private target file did not retain its query for series selection")
 	}
 }
