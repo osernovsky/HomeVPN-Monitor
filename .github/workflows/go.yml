@@ -81,5 +81,7 @@ jobs:
             exit 1
           fi
 
-      - name: Build CLI
-        run: go build -o "$RUNNER_TEMP/" ./cmd/...
+      - name: Build CLIs
+        run: |
+          go build -o "$RUNNER_TEMP/" ./cmd/...
+          "$RUNNER_TEMP/homevpn-status" -h >/dev/null

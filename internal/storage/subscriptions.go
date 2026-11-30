@@ -79,16 +79,18 @@ func validSubscriptionName(name string) bool {
 	return strings.TrimSpace(name) != "" && len(name) <= 256 && utf8.ValidString(name) && strings.IndexFunc(name, unicode.IsControl) < 0
 }
 
+const subscriptionNodesJoin = `
+	FROM subscriptions AS sub
+	LEFT JOIN nodes AS n ON n.subscription_name = sub.name`
+
 // Read the URL, revision and membership in one SELECT so they belong to the
 // same committed snapshot. An empty config ID is the LEFT JOIN's missing row.
 func (s *Store) loadSubscription(ctx context.Context, name string, activeOnly bool) (storedSubscription, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT s.source_url, s.revision, COALESCE(n.config_id, ''),
+		SELECT sub.source_url, sub.revision, COALESCE(n.config_id, ''),
 		       COALESCE(n.display_name, ''), COALESCE(n.uri, ''), COALESCE(n.transport, ''),
-		       COALESCE(n.security, ''), COALESCE(n.parser_supported, 0), COALESCE(n.active, 0)
-		FROM subscriptions AS s
-		LEFT JOIN nodes AS n ON n.subscription_name = s.name AND (NOT ? OR n.active = 1)
-		WHERE s.name = ? ORDER BY n.config_id`, activeOnly, name)
+		       COALESCE(n.security, ''), COALESCE(n.parser_supported, 0), COALESCE(n.active, 0)`+subscriptionNodesJoin+` AND (NOT ? OR n.active = 1)
+		WHERE sub.name = ? ORDER BY n.config_id`, activeOnly, name)
 	if err != nil {
 		return storedSubscription{}, dbError(err)
 	}

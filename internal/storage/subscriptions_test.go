@@ -177,6 +177,7 @@ func TestSubscriptionIdentityAndHistorySurviveRefreshAndRestart(t *testing.T) {
 		t.Fatalf("prune returned %d, %v, want 2 and nil", purged, err)
 	}
 	initial.Failure1H, initial.Failure24H, initial.Failure7D = nil, nil, nil
+	initial.Valid1H, initial.Valid24H, initial.Valid7D = 0, 0, 0
 	if got := statistics(t, store, id, testTarget, later); !reflect.DeepEqual(got, initial) {
 		t.Fatal("pruning erased the inactive node or its lifetime statistics")
 	}

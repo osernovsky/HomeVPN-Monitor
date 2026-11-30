@@ -75,6 +75,9 @@ func TestStatisticsWindowsRetentionAndRestart(t *testing.T) {
 	checkPercentage(t, before.Failure1H, 200.0/3)
 	checkPercentage(t, before.Failure24H, 40)
 	checkPercentage(t, before.Failure7D, 400.0/7)
+	if before.Valid1H != 3 || before.Valid24H != 5 || before.Valid7D != 7 {
+		t.Fatal("invalid window denominators at the inclusive boundaries")
+	}
 	var excluded int
 	if err := store.db.QueryRow(`SELECT COUNT(DISTINCT outcome) FROM measurements WHERE outcome NOT IN ('success', 'failure')`).Scan(&excluded); err != nil || excluded != 4 {
 		t.Fatal("the non-counting outcomes must remain available as distinct measurements")
@@ -94,6 +97,7 @@ func TestStatisticsWindowsRetentionAndRestart(t *testing.T) {
 		t.Fatalf("prune returned %d, %v, want 11 and nil", purged, err)
 	}
 	before.Failure1H, before.Failure24H, before.Failure7D = nil, nil, nil
+	before.Valid1H, before.Valid24H, before.Valid7D = 0, 0, 0
 	if after := statistics(t, store, id, testTarget, later); !reflect.DeepEqual(after, before) {
 		t.Fatal("pruning all details should leave lifetime totals, average and last check intact")
 	}
@@ -120,6 +124,9 @@ func TestStatisticsKeepHTTPSGoalsSeparate(t *testing.T) {
 		t.Fatal("equivalent targets should share lifetime statistics including valid zero latency")
 	}
 	checkPercentage(t, first.Failure1H, 0) // The second check is after the window end.
+	if first.Valid1H != 1 {
+		t.Fatal("a later observation entered an earlier snapshot window")
+	}
 	checkPercentage(t, statistics(t, store, id, distinct, now).Failure1H, 100)
 	if stats := statistics(t, store, id, "https://target.example.invalid:8443/?q=b&q=a", now); stats.Total != 0 {
 		t.Fatal("a different port reused the previous target's statistics")
