@@ -1,0 +1,199 @@
+// Package webpanel serves the private read-only status panel.
+package webpanel
+
+import (
+	"context"
+	"embed"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/status"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
+)
+
+const (
+	DefaultListen       = "127.0.0.1:8080"
+	snapshotTimeout     = 5 * time.Second
+	concurrentSnapshots = 2
+)
+
+//go:embed assets/index.html assets/panel.css assets/panel.mjs assets/model.mjs
+var files embed.FS
+
+type asset struct{ name, contentType string }
+
+var assets = map[string]asset{
+	"/":                 {"index.html", "text/html; charset=utf-8"},
+	"/assets/panel.css": {"panel.css", "text/css; charset=utf-8"},
+	"/assets/panel.mjs": {"panel.mjs", "text/javascript; charset=utf-8"},
+	"/assets/model.mjs": {"model.mjs", "text/javascript; charset=utf-8"},
+}
+
+type handler struct {
+	capture func(context.Context) (status.Snapshot, error)
+	slots   chan struct{}
+}
+
+func NewHandler(stateDir string, settings status.Settings) http.Handler {
+	return &handler{
+		slots: make(chan struct{}, concurrentSnapshots),
+		capture: func(ctx context.Context) (status.Snapshot, error) {
+			reader, err := storage.OpenReader(ctx, stateDir)
+			if err != nil {
+				return status.Snapshot{}, err
+			}
+			defer reader.Close()
+			return status.Capture(ctx, reader, settings, time.Now())
+		},
+	}
+}
+
+// ListenAddress keeps this unauthenticated private stage on loopback, even
+// when the operator selects a different address or port.
+func ListenAddress(address string) (string, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || !loopbackHost(host) || !validPort(port) {
+		return "", errors.New("invalid_listen_address")
+	}
+	if strings.EqualFold(host, "localhost") {
+		host = "127.0.0.1"
+	}
+	return net.JoinHostPort(host, port), nil
+}
+
+func loopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	address, err := netip.ParseAddr(host)
+	return err == nil && address.Zone() == "" && address.Unmap().IsLoopback()
+}
+
+func validPort(port string) bool {
+	_, err := strconv.ParseUint(port, 10, 16)
+	return err == nil
+}
+
+func localRequest(r *http.Request) bool {
+	host, port, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		host = r.Host
+		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+			host = host[1 : len(host)-1]
+		}
+	} else if !validPort(port) {
+		return false
+	}
+	// A non-loopback Host can be sent to a loopback socket through DNS rebinding.
+	if !loopbackHost(host) || strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		return false
+	}
+	origins := r.Header.Values("Origin")
+	return len(origins) == 0 || (len(origins) == 1 && strings.EqualFold(origins[0], "http://"+r.Host))
+}
+
+func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	header := w.Header()
+	header.Set("Cache-Control", "no-store")
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("X-Frame-Options", "DENY")
+	header.Set("Cross-Origin-Resource-Policy", "same-origin")
+	header.Set("Referrer-Policy", "no-referrer")
+	header.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	if !localRequest(r) {
+		writeError(w, http.StatusForbidden, "forbidden_request")
+		return
+	}
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if r.URL.Path == "/api/snapshot" {
+		if r.Method != http.MethodGet {
+			header.Set("Allow", "GET")
+			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+			return
+		}
+		h.snapshot(w, r)
+		return
+	}
+	entry, ok := assets[r.URL.Path]
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		header.Set("Allow", "GET, HEAD")
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
+	}
+	data, err := files.ReadFile("assets/" + entry.name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "asset_unavailable")
+		return
+	}
+	header.Set("Content-Type", entry.contentType)
+	header.Set("Content-Length", strconv.Itoa(len(data)))
+	if r.Method == http.MethodGet {
+		_, _ = w.Write(data)
+	}
+}
+
+func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
+	// Bound concurrent reads. Slow clients do not keep a slot while sending JSON.
+	select {
+	case h.slots <- struct{}{}:
+	default:
+		writeError(w, http.StatusServiceUnavailable, "snapshot_busy")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), snapshotTimeout)
+	snapshot, err := h.capture(ctx)
+	cancel()
+	<-h.slots
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, snapshotError(err))
+		return
+	}
+	writeJSON(w, http.StatusOK, snapshot)
+}
+
+func snapshotError(err error) string {
+	switch {
+	case errors.Is(err, storage.ErrBusy):
+		return "storage_busy"
+	case errors.Is(err, storage.ErrDatabaseMissing):
+		return "storage_missing"
+	case errors.Is(err, storage.ErrNotFound):
+		return "storage_not_found"
+	case errors.Is(err, storage.ErrSchema):
+		return "unsupported_storage_schema"
+	case errors.Is(err, storage.ErrPermissions):
+		return "unsafe_storage_permissions"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "snapshot_timeout"
+	default:
+		return "snapshot_unavailable"
+	}
+}
+
+type diagnostic struct {
+	Status   string `json:"status"`
+	Category string `json:"error_category"`
+}
+
+func writeError(w http.ResponseWriter, code int, category string) {
+	writeJSON(w, code, diagnostic{Status: "error", Category: category})
+}
+
+func writeJSON(w http.ResponseWriter, code int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(value)
+}

@@ -7,14 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/monitor"
-	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/status"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
 )
@@ -54,7 +52,7 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	if err != nil || flags.NArg() != 0 || *state == "" || *name == "" || *interval <= 0 || *staleAfter < 0 {
 		return diagnostic(encoder, "invalid_arguments", 2)
 	}
-	vpn, err := readTarget(*target, *targetFile)
+	vpn, err := status.ReadTarget(*target, *targetFile, monitor.DefaultVPNURL)
 	if err != nil {
 		return diagnostic(encoder, "invalid_vpn_target", 2)
 	}
@@ -73,27 +71,6 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 		return 1
 	}
 	return 0
-}
-
-func readTarget(raw, path string) (string, error) {
-	if path != "" {
-		if raw != "" {
-			return "", status.ErrSettings
-		}
-		text, err := privateinput.ReadFile(path)
-		if err != nil {
-			return "", err
-		}
-		return storage.NormalizeTarget(text)
-	}
-	if raw == "" {
-		return monitor.DefaultVPNURL, nil
-	}
-	target, err := url.Parse(raw)
-	if err != nil || target.RawQuery != "" || target.ForceQuery {
-		return "", status.ErrSettings
-	}
-	return storage.NormalizeTarget(raw)
 }
 
 func reportError(encoder *json.Encoder, err error) int {

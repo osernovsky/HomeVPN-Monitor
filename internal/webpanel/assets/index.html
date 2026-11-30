@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HomeVPN Monitor</title>
+  <link rel="stylesheet" href="/assets/panel.css">
+  <script type="module" src="/assets/panel.mjs"></script>
+</head>
+<body>
+  <main class="page">
+    <header>
+      <div class="title-line">
+        <div class="title-group"><h1>HomeVPN Monitor</h1><span class="version">v0.3.0</span></div>
+        <svg class="activity-icon" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <path d="M2 14h6l3-7 4 14 3-7h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </div>
+      <div class="freshness-line">
+        <div class="freshness" role="status"><span id="freshness-dot" class="dot" aria-hidden="true"></span><span id="freshness-text">Загрузка данных</span></div>
+        <div class="interval">Интервал опроса <strong id="interval">—</strong></div>
+      </div>
+      <dl class="summary" aria-label="Сводка активных узлов">
+        <div><dt>Всего</dt><dd id="total">—</dd></div>
+        <div><dt>Доступны</dt><dd id="successes" class="text-success">—</dd></div>
+        <div><dt>Отказы</dt><dd id="failures" class="text-failure">—</dd></div>
+        <div><dt aria-label="Не поддерживаются"><span class="full-label">Не поддерживаются</span><span class="short-label" aria-hidden="true">Не поддерж.</span></dt><dd id="unsupported" class="text-muted">—</dd></div>
+      </dl>
+    </header>
+
+    <section class="nodes" aria-label="VPN-узлы">
+      <div class="search-line">
+        <div class="search">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5" stroke="currentColor" stroke-width="1.5"/><path d="m12.25 12.25 4 4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+          <input id="search" type="search" placeholder="Поиск по названию узла" aria-label="Поиск по названию узла" autocomplete="off" spellcheck="false">
+        </div>
+        <button type="button" id="refresh" class="refresh">Обновить</button>
+      </div>
+      <div class="filters">
+        <label>Транспорт<span class="select"><select id="transport">
+          <option value="">Все</option><option value="raw">RAW</option><option value="xhttp">XHTTP</option>
+          <option value="grpc">gRPC</option><option value="ws">WebSocket</option><option value="other">Другой</option>
+        </select></span></label>
+        <label>Защита<span class="select"><select id="security">
+          <option value="">Вся</option><option value="reality">Reality</option><option value="tls">TLS</option>
+          <option value="none">Без TLS</option><option value="other">Другая</option>
+        </select></span></label>
+        <label>Состояние<span class="select"><select id="state">
+          <option value="">Все</option><option value="success">Доступен</option><option value="failure">Отказ</option>
+          <option value="unsupported">Не поддерживается</option><option value="infrastructure">Инфраструктурная ошибка</option>
+          <option value="cancelled">Проверка отменена</option><option value="skipped">Проверка пропущена</option><option value="unknown">Нет проверок</option>
+        </select></span></label>
+        <div class="sort-controls">
+          <label>Сортировка<span class="select"><select id="sort">
+            <option value="name">По названию</option><option value="last_latency_ms">Последняя задержка</option>
+            <option value="average_latency_ms">Средняя задержка</option><option value="1h">Доступность · 1 ч</option>
+            <option value="24h">Доступность · 24 ч</option><option value="7d">Доступность · 7 д</option>
+          </select></span></label>
+          <button id="direction" type="button" class="direction" aria-label="Изменить направление сортировки">А–Я</button>
+        </div>
+        <div id="result-count" class="result-count" aria-live="polite"></div>
+      </div>
+
+      <p class="scroll-note" id="scroll-note">Прокрутите таблицу для просмотра всех столбцов</p>
+      <div class="table-wrap" role="region" aria-label="Статистика VPN-узлов" aria-describedby="scroll-note" tabindex="0">
+        <table aria-label="Статистика VPN-узлов">
+          <colgroup><col class="node-col"></colgroup>
+          <colgroup><col class="number-col" span="2"></colgroup>
+          <colgroup><col class="number-col" span="3"></colgroup>
+          <colgroup><col class="date-col"></colgroup>
+          <thead>
+            <tr class="groups">
+              <th scope="col" rowspan="2" class="node-cell" aria-sort="ascending"><button type="button" data-sort="name">Узел</button></th>
+              <th scope="colgroup" colspan="2">Задержка</th>
+              <th scope="colgroup" colspan="3" class="availability-group">Доступность</th>
+              <th scope="col" rowspan="2" class="checked">Проверено</th>
+            </tr>
+            <tr class="columns">
+              <th scope="col"><button type="button" data-sort="last_latency_ms">Посл., мс</button></th>
+              <th scope="col"><button type="button" data-sort="average_latency_ms">Сред., мс</button></th>
+              <th scope="col"><button type="button" data-sort="1h">1 ч</button></th>
+              <th scope="col"><button type="button" data-sort="24h">24 ч</button></th>
+              <th scope="col"><button type="button" data-sort="7d">7 д</button></th>
+            </tr>
+          </thead>
+          <tbody id="rows"><tr><td colspan="7" class="empty">Загрузка данных…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <div>Цель HTTPS <strong id="target">—</strong></div>
+      <div>Обновлено <strong id="updated">—</strong></div>
+      <div>Автообновление <strong id="refresh-period">30 с</strong></div>
+    </footer>
+    <noscript>Для обновления таблицы требуется JavaScript.</noscript>
+  </main>
+</body>
+</html>

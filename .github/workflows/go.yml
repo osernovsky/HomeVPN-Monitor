@@ -85,3 +85,4 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/" ./cmd/...
           "$RUNNER_TEMP/homevpn-status" -h >/dev/null
+          "$RUNNER_TEMP/homevpn-web" -h >/dev/null
