@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
 )
 
 func TestCLIPrivateInputAndRedaction(t *testing.T) {
@@ -33,7 +39,7 @@ func TestCLIPrivateInputAndRedaction(t *testing.T) {
 				}
 			}
 			var output bytes.Buffer
-			code := run(t.Context(), []string{"-url-file", test.readFrom}, strings.NewReader(private), &output)
+			code := run(t.Context(), []string{"-url-file", test.readFrom}, strings.NewReader(private), &output, subscription.NewImporter())
 			var result response
 			if json.Unmarshal(output.Bytes(), &result) != nil ||
 				code != test.code || result.Status != "error" || result.Category != test.category ||
@@ -41,5 +47,50 @@ func TestCLIPrivateInputAndRedaction(t *testing.T) {
 				t.Fatal("incorrect or unredacted CLI response")
 			}
 		})
+	}
+}
+
+func TestCLIStatePersistsAndOutputIsRedacted(t *testing.T) {
+	const fixture = "vless://11111111-1111-4111-8111-111111111111@node.example.invalid:443?security=tls#SyntheticDisplayName"
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/broken" {
+			fmt.Fprintln(w, fixture+"\nvless://malformed")
+			return
+		}
+		fmt.Fprintln(w, fixture)
+	}))
+	t.Cleanup(server.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	importer := subscription.NewImporterWithRoots(roots)
+	state := filepath.Join(t.TempDir(), "private-state")
+	for _, test := range []struct {
+		path     string
+		code     int
+		category string
+		changes  subscription.ChangeCounts
+	}{
+		{"", 1, "subscription_url_required", subscription.ChangeCounts{}},
+		{"/current?token=synthetic-private", 0, "", subscription.ChangeCounts{New: 1}},
+		{"/broken?token=synthetic-private", 1, "invalid_entries", subscription.ChangeCounts{}},
+		{"", 0, "", subscription.ChangeCounts{Existing: 1}},
+	} {
+		var source string
+		args := []string{"-state-dir", state, "-subscription", "synthetic-subscription"}
+		if test.path != "" {
+			source = server.URL + test.path
+			args = append(args, "-url-file", "-")
+		}
+		var output bytes.Buffer
+		code := run(t.Context(), args, strings.NewReader(source), &output, importer)
+		var result response
+		if json.Unmarshal(output.Bytes(), &result) != nil || code != test.code || result.Category != test.category || result.Report.Changes != test.changes {
+			t.Fatal("unexpected response or exit status from the SQLite import")
+		}
+		for _, private := range []string{"synthetic-private", "synthetic-subscription", state, "node.example.invalid", "SyntheticDisplayName", "11111111-1111"} {
+			if strings.Contains(output.String(), private) {
+				t.Fatal("SQLite import revealed private data")
+			}
+		}
 	}
 }

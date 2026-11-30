@@ -1,0 +1,139 @@
+package storage
+
+import (
+	"context"
+	"database/sql"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
+)
+
+type storedSubscription struct {
+	source   string
+	revision int64
+	snapshot subscription.Snapshot
+}
+
+// RefreshSubscription imports on demand. An empty source uses the saved URL.
+// A failed or stale import leaves both the previous URL and membership intact.
+func (s *Store) RefreshSubscription(ctx context.Context, name, source string, importer *subscription.Importer) (subscription.Report, error) {
+	if !validSubscriptionName(name) || importer == nil {
+		return subscription.Report{}, ErrInvalid
+	}
+	previous, err := s.loadSubscription(ctx, name, false)
+	if err != nil {
+		return subscription.Report{}, err
+	}
+	if source == "" {
+		source = previous.source
+	}
+	if source == "" {
+		return subscription.Report{}, ErrSource
+	}
+	// The HTTPS request must not hold a SQLite write lock. Check the stored
+	// revision again during the write so a late response cannot overwrite a
+	// refresh another invocation committed while this request was in flight.
+	result, err := importer.Refresh(ctx, source, previous.snapshot)
+	if err != nil {
+		return result.Report, err
+	}
+	err = s.saveSubscription(ctx, name, source, previous.revision, result)
+	if err != nil {
+		result.Report.Changes = subscription.ChangeCounts{}
+	}
+	return result.Report, err
+}
+
+// ActiveNodes returns the current membership, including nodes the parser flags
+// as unsupported. The caller must independently determine Xray compatibility.
+func (s *Store) ActiveNodes(ctx context.Context, name string) ([]subscription.Node, error) {
+	if !validSubscriptionName(name) {
+		return nil, ErrInvalid
+	}
+	loaded, err := s.loadSubscription(ctx, name, true)
+	if err != nil {
+		return nil, err
+	}
+	if loaded.revision == 0 {
+		return nil, ErrNotFound
+	}
+	return loaded.snapshot.Nodes, nil
+}
+
+func validSubscriptionName(name string) bool {
+	return strings.TrimSpace(name) != "" && len(name) <= 256 && utf8.ValidString(name) && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+// Read the URL, revision and membership in one SELECT so they belong to the
+// same committed snapshot. An empty config ID is the LEFT JOIN's missing row.
+func (s *Store) loadSubscription(ctx context.Context, name string, activeOnly bool) (storedSubscription, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT s.source_url, s.revision, COALESCE(n.config_id, ''),
+		       COALESCE(n.display_name, ''), COALESCE(n.uri, ''), COALESCE(n.transport, ''),
+		       COALESCE(n.security, ''), COALESCE(n.parser_supported, 0), COALESCE(n.active, 0)
+		FROM subscriptions AS s
+		LEFT JOIN nodes AS n ON n.subscription_name = s.name AND (NOT ? OR n.active = 1)
+		WHERE s.name = ? ORDER BY n.config_id`, activeOnly, name)
+	if err != nil {
+		return storedSubscription{}, dbError(err)
+	}
+	defer rows.Close()
+	var loaded storedSubscription
+	for rows.Next() {
+		var node subscription.Node
+		if err := rows.Scan(&loaded.source, &loaded.revision, &node.ID, &node.Name, &node.URI,
+			&node.Transport, &node.Security, &node.Supported, &node.Active); err != nil {
+			return storedSubscription{}, dbError(err)
+		}
+		if node.ID != "" {
+			loaded.snapshot.Nodes = append(loaded.snapshot.Nodes, node)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return storedSubscription{}, dbError(err)
+	}
+	return loaded, nil
+}
+
+func (s *Store) saveSubscription(ctx context.Context, name, source string, revision int64, result subscription.Result) error {
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		change, err := tx.ExecContext(ctx, `
+			INSERT INTO subscriptions (name, source_url, revision) VALUES (?1, ?2, ?3 + 1)
+			ON CONFLICT (name) DO UPDATE SET source_url = excluded.source_url, revision = excluded.revision
+			WHERE subscriptions.revision = ?3`, name, source, revision)
+		if err != nil {
+			return err
+		}
+		updated, err := change.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if updated != 1 {
+			return ErrStale
+		}
+		for _, id := range result.Plan.Disappeared {
+			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET active = 0 WHERE subscription_name = ? AND config_id = ?`, name, id); err != nil {
+				return err
+			}
+		}
+		for _, node := range result.Snapshot.Nodes {
+			if !node.Active {
+				continue
+			}
+			// Update in place. Replacing or deleting the row would break the
+			// relationship between the stable identity and its check history.
+			if _, err := tx.ExecContext(ctx, `
+				INSERT INTO nodes (subscription_name, config_id, display_name, uri, transport, security, parser_supported, active)
+				VALUES (?, ?, ?, ?, ?, ?, ?, 1)
+				ON CONFLICT (subscription_name, config_id) DO UPDATE SET
+				    display_name = excluded.display_name, uri = excluded.uri, transport = excluded.transport,
+				    security = excluded.security, parser_supported = excluded.parser_supported, active = 1`,
+				name, node.ID, node.Name, node.URI, node.Transport, node.Security, node.Supported); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
