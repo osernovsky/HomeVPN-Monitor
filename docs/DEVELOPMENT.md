@@ -155,3 +155,55 @@ bin/homevpn-import -state-dir "$HOME/.local/state/homevpn-monitor" -subscription
 `stored` показывает число записанных наблюдений. `-once` возвращает код `0`
 для завершённого цикла и код `1` при проблеме контроля, ядра или хранилища.
 Код `2` означает ошибку аргументов.
+
+## Числовой снимок
+
+Собирай CLI на DEV из отдельной рабочей копии. Снимок можно получить во
+время обычного цикла `homevpn-watch`.
+
+```bash
+CGO_ENABLED=0 go build -o bin/homevpn-status ./cmd/homevpn-status
+bin/homevpn-status -state-dir "$HOME/.local/state/homevpn-monitor" \
+  -subscription default -vpn-url https://youtube.com/ -interval 5m
+```
+
+Команда печатает один JSON-объект. `-subscription`, `-vpn-url` и `-interval`
+по умолчанию равны `default`, `https://youtube.com/` и `5m`. Если цель
+содержит приватный путь или параметры, передай полный URL из файла с правами
+`0600` с помощью `-vpn-url-file` вместо `-vpn-url`. При необходимости задай
+порог отдельно, например `-stale-after 15m`. Нулевой порог выбирает два
+интервала. Для одной обезличенной сводки добавь к вызову такой фильтр.
+
+```bash
+bin/homevpn-status -state-dir "$HOME/.local/state/homevpn-monitor" | \
+  python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["summary"], indent=2))'
+```
+
+### Контракт JSON
+
+| Поле | Значение |
+| --- | --- |
+| `generated_at` | Время формирования в UTC, RFC3339Nano |
+| `target` | Нормализованный HTTPS-origin цели с нестандартным портом, если задан, и завершающим `/` |
+| `interval_ms`, `stale_after_ms` | Интервал и порог устаревания в миллисекундах |
+| `summary` | `active` и счётчики по состояниям `success`, `failure`, `unsupported`, `unknown`, `infrastructure`, `cancelled`, `skipped`. `stale` может пересекаться с ними. `valid_lifetime` суммирует успехи и отказы всех активных узлов для выбранной цели за всё время |
+| `nodes` | Массив активных узлов по возрастанию `id`; пустой массив для подписки без активных узлов |
+| `nodes[].id`, `name`, `transport`, `security` | Канонический ID, текущее имя, транспорт и защита узла |
+| `nodes[].state`, `last_checked_at`, `last_error_category` | Последний сохранённый исход, время в UTC и фиксированная категория ошибки. Для `unknown` время равно `null`. Без ошибки категория равна `null` |
+| `nodes[].last_latency_ms`, `average_latency_ms` | Задержка последнего успеха, если последняя проверка успешна, и средняя успешная задержка за всё время. Обе в числовых миллисекундах. При отсутствии значения используется `null` |
+| `nodes[].windows` | Объекты `1h`, `24h`, `7d`, каждый с полями `valid` и `failure_percent`. `valid` считает успехи и отказы. Процент от 0 до 100, `null` при нулевом знаменателе. Обе границы окна включены |
+| `nodes[].lifetime_successes`, `lifetime_failures` | Накопительное число валидных исходов по типу |
+| `nodes[].stale` | Возраст последнего результата строго больше порога. Для `unknown` возвращается `false` |
+
+Снимок предназначен для приватного просмотра. Отображаемое имя может содержать
+данные, заданные провайдером. Для публичного отчёта используй только `summary`.
+Полное значение HTTPS-цели используется для выбора серии в SQLite. В JSON
+остаётся только origin. Округление миллисекунд и процентов относится к
+отображению.
+
+Чтение выполняется через отдельное соединение с существующей SQLite и занимает
+одну согласованную выборку. Ошибка выдаётся как объект со `status: "error"` и
+фиксированной `error_category`, например `storage_missing`,
+`unsafe_storage_permissions`, `unsupported_storage_schema`, `storage_busy` или
+`storage_not_found` для неизвестной подписки. Код выхода `0` означает снимок,
+`1` — ошибку чтения, `2` — ошибку аргументов.

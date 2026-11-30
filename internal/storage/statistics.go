@@ -16,51 +16,123 @@ type Statistics struct {
 	Failure1H            *float64
 	Failure24H           *float64
 	Failure7D            *float64
+	Valid1H              int64
+	Valid24H             int64
+	Valid7D              int64
 }
+
+// NodeStatistics brings together the display metadata and one target's statistics.
+// It contains only fields needed to construct a local snapshot.
+type NodeStatistics struct {
+	ID, Name, Transport, Security string
+	Statistics                    Statistics
+}
+
+const statisticsFields = `
+	COALESCE(n.config_id, ''), COALESCE(n.display_name, ''), COALESCE(n.transport, ''), COALESCE(n.security, ''),
+	COALESCE(s.total, 0), COALESCE(s.successes, 0), COALESCE(s.failures, 0),
+	COALESCE(s.successful_latency_ns, 0), s.last_at_ns, s.last_outcome, s.last_latency_ns, s.last_error_category,
+	COUNT(*) FILTER (WHERE m.checked_at_ns >= ?1),
+	COUNT(*) FILTER (WHERE m.checked_at_ns >= ?1 AND m.outcome = 'failure'),
+	COUNT(*) FILTER (WHERE m.checked_at_ns >= ?2),
+	COUNT(*) FILTER (WHERE m.checked_at_ns >= ?2 AND m.outcome = 'failure'),
+	COUNT(m.checked_at_ns), COUNT(*) FILTER (WHERE m.outcome = 'failure')`
+
+const statisticsJoins = `
+	LEFT JOIN check_series AS s ON s.subscription_name = n.subscription_name AND s.config_id = n.config_id AND s.https_target = ?5
+	LEFT JOIN measurements AS m ON m.series_id = s.id AND m.checked_at_ns BETWEEN ?3 AND ?4 AND m.outcome IN ('success', 'failure')`
+
+const singleStatistics = `SELECT ` + statisticsFields + `
+	FROM nodes AS n` + statisticsJoins + `
+	WHERE n.subscription_name = ?6 AND n.config_id = ?7
+	GROUP BY n.subscription_name, n.config_id`
+
+const activeStatistics = `SELECT ` + statisticsFields + subscriptionNodesJoin + ` AND n.active = 1` + statisticsJoins + `
+	WHERE sub.name = ?6
+	GROUP BY n.subscription_name, n.config_id
+	ORDER BY n.config_id`
 
 // Statistics returns lifetime values and failure percentages for windows
 // ending at now, inclusive. Nil values indicate an absence of observations.
 func (s *Store) Statistics(ctx context.Context, name, nodeID, target string, now time.Time) (Statistics, error) {
-	if !validSubscriptionName(name) || nodeID == "" {
+	if nodeID == "" {
 		return Statistics{}, ErrInvalid
+	}
+	args, err := statisticsArgs(name, target, now)
+	if err != nil {
+		return Statistics{}, err
+	}
+	row := s.db.QueryRowContext(ctx, singleStatistics, append(args, nodeID)...)
+	node, err := scanStatistics(row)
+	return node.Statistics, dbError(err)
+}
+
+// ActiveStatistics reads active membership and all statistics in one SELECT.
+// The LEFT JOIN retains an empty subscription and returns no row for an unknown one.
+func (r *Reader) ActiveStatistics(ctx context.Context, name, target string, now time.Time) ([]NodeStatistics, error) {
+	args, err := statisticsArgs(name, target, now)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, readTimeout)
+	defer cancel()
+	rows, err := r.db.QueryContext(ctx, activeStatistics, args...)
+	if err != nil {
+		return nil, readerError(err)
+	}
+	defer rows.Close()
+	nodes := make([]NodeStatistics, 0)
+	found := false
+	for rows.Next() {
+		node, err := scanStatistics(rows)
+		if err != nil {
+			return nil, readerError(err)
+		}
+		found = true
+		if node.ID != "" {
+			nodes = append(nodes, node)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, readerError(err)
+	}
+	if !found {
+		return nil, ErrNotFound
+	}
+	return nodes, nil
+}
+
+func statisticsArgs(name, target string, now time.Time) ([]any, error) {
+	if !validSubscriptionName(name) {
+		return nil, ErrInvalid
 	}
 	target, err := NormalizeTarget(target)
 	if err != nil {
-		return Statistics{}, err
+		return nil, err
 	}
 	end, err := timestamp(now)
 	if err != nil {
-		return Statistics{}, err
+		return nil, err
 	}
 	week, err := timestamp(now.Add(-retention))
 	if err != nil {
-		return Statistics{}, err
+		return nil, err
 	}
-	var stats Statistics
+	return []any{now.Add(-time.Hour).UnixNano(), now.Add(-24 * time.Hour).UnixNano(), week, end, target, name}, nil
+}
+
+func scanStatistics(row interface{ Scan(...any) error }) (NodeStatistics, error) {
+	var node NodeStatistics
+	stats := &node.Statistics
 	var lastAt, lastLatency sql.NullInt64
 	var lastOutcome, lastCategory sql.NullString
-	var hourTotal, hourFailures, dayTotal, dayFailures, weekTotal, weekFailures int64
-	// One statement gives a consistent view of both tables, including when a
-	// writer is recording an observation or pruning old measurements.
-	err = s.db.QueryRowContext(ctx, `
-		SELECT COALESCE(s.total, 0), COALESCE(s.successes, 0), COALESCE(s.failures, 0),
-		       COALESCE(s.successful_latency_ns, 0), s.last_at_ns, s.last_outcome, s.last_latency_ns, s.last_error_category,
-		       COUNT(*) FILTER (WHERE m.checked_at_ns >= ?1),
-		       COUNT(*) FILTER (WHERE m.checked_at_ns >= ?1 AND m.outcome = 'failure'),
-		       COUNT(*) FILTER (WHERE m.checked_at_ns >= ?2),
-		       COUNT(*) FILTER (WHERE m.checked_at_ns >= ?2 AND m.outcome = 'failure'),
-		       COUNT(m.checked_at_ns), COUNT(*) FILTER (WHERE m.outcome = 'failure')
-		FROM nodes AS n
-		LEFT JOIN check_series AS s ON s.subscription_name = n.subscription_name AND s.config_id = n.config_id AND s.https_target = ?5
-		LEFT JOIN measurements AS m ON m.series_id = s.id AND m.checked_at_ns BETWEEN ?3 AND ?4 AND m.outcome IN ('success', 'failure')
-		WHERE n.subscription_name = ?6 AND n.config_id = ?7
-		GROUP BY n.subscription_name, n.config_id`,
-		now.Add(-time.Hour).UnixNano(), now.Add(-24*time.Hour).UnixNano(), week, end, target, name, nodeID).Scan(
+	var hourFailures, dayFailures, weekFailures int64
+	err := row.Scan(&node.ID, &node.Name, &node.Transport, &node.Security,
 		&stats.Total, &stats.Successes, &stats.Failures, &stats.SuccessfulLatencySum,
 		&lastAt, &lastOutcome, &lastLatency, &lastCategory,
-		&hourTotal, &hourFailures, &dayTotal, &dayFailures, &weekTotal, &weekFailures)
+		&stats.Valid1H, &hourFailures, &stats.Valid24H, &dayFailures, &stats.Valid7D, &weekFailures)
 	if err != nil {
-		return Statistics{}, dbError(err)
+		return NodeStatistics{}, err
 	}
 	if lastAt.Valid {
 		stats.Last = &Check{
@@ -72,15 +144,18 @@ func (s *Store) Statistics(ctx context.Context, name, nodeID, target string, now
 			latency := time.Duration(lastLatency.Int64)
 			stats.Last.Latency = &latency
 		}
+		if !stats.Last.valid() {
+			return NodeStatistics{}, ErrSchema
+		}
 	}
 	if stats.Successes != 0 {
 		average := stats.SuccessfulLatencySum / time.Duration(stats.Successes)
 		stats.AverageLatency = &average
 	}
-	stats.Failure1H = failurePercentage(hourTotal, hourFailures)
-	stats.Failure24H = failurePercentage(dayTotal, dayFailures)
-	stats.Failure7D = failurePercentage(weekTotal, weekFailures)
-	return stats, nil
+	stats.Failure1H = failurePercentage(stats.Valid1H, hourFailures)
+	stats.Failure24H = failurePercentage(stats.Valid24H, dayFailures)
+	stats.Failure7D = failurePercentage(stats.Valid7D, weekFailures)
+	return node, nil
 }
 
 func failurePercentage(total, failures int64) *float64 {
