@@ -8,9 +8,9 @@ import (
 	"strings"
 )
 
-// Normalize the HTTPS origin and the empty path. Preserve escaped paths and
+// NormalizeTarget normalizes the HTTPS origin and the empty path. It preserves escaped paths and
 // raw queries because their spelling and order can affect the HTTP response.
-func normalizeTarget(raw string) (string, error) {
+func NormalizeTarget(raw string) (string, error) {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" ||
 		strings.Contains(raw, "#") || strings.HasSuffix(u.Host, ":") {

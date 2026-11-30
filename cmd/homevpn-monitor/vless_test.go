@@ -6,15 +6,23 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
+
+const syntheticID = "00000000-0000-4000-8000-000000000003"
+
+func syntheticLink(port int, query string) string {
+	return fmt.Sprintf("vless://%s@127.0.0.1:%d?%s", syntheticID, port, query)
+}
 
 const syntheticPacketUpExtra = `{
   "path": "/stream",
@@ -147,8 +155,21 @@ func TestParseVLESSRejectsMalformedOrUnsupported(t *testing.T) {
 	}
 }
 
+func TestCLIRejectsSecretInArguments(t *testing.T) {
+	var output bytes.Buffer
+	code := runCLI(t.Context(), []string{
+		"-vless-file", "-", "-url", "https://example.invalid/?token=synthetic-only",
+	}, strings.NewReader(""), &output)
+	if code != 2 || output.String() != "{\"status\":\"error\",\"error_category\":\"invalid_arguments\"}\n" {
+		t.Fatal("expected only an anonymous argument error")
+	}
+}
+
 func TestCLIURLFileAndAnonymousVLESSError(t *testing.T) {
-	urlFile := writeFixture(t, t.TempDir(), "target.txt", "https://example.invalid/?v=demo\n", 0o600)
+	urlFile := filepath.Join(t.TempDir(), "target.txt")
+	if err := os.WriteFile(urlFile, []byte("https://example.invalid/?v=demo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	var output bytes.Buffer
 	code := runCLI(t.Context(), []string{"-vless-file", "-", "-url-file", urlFile},
 		strings.NewReader("synthetic-invalid-link\n"), &output)
@@ -172,22 +193,34 @@ func TestXrayAcceptsGeneratedVLESSConfigs(t *testing.T) {
 			url.QueryEscape(`{"xPaddingBytes":"100-120","noGRPCHeader":true}`) + "&" + reality},
 		{"XHTTP TLS packet-up with exported extra", "type=xhttp&security=tls&alpn=h2&mode=packet-up&path=%2Fstream&extra=" +
 			url.QueryEscape(strings.ReplaceAll(syntheticPacketUpExtra, "\n", ""))},
+		{"TCP TLS", "type=tcp&security=tls"},
+		{"gRPC REALITY", "type=grpc&mode=gun&serviceName=demo&" + reality},
 		{"gRPC TLS", "type=grpc&mode=multi&serviceName=demo&security=tls&alpn=h2"},
 		{"WebSocket TLS", "type=ws&path=%2Fdemo%3Fed%3D2560&security=tls&alpn=http%2F1.1"},
+		{"WebSocket without security on loopback", "type=ws&security=none"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			out, err := vless.Parse(syntheticLink(12443, test.query))
 			if err != nil {
 				t.Fatal(err)
 			}
-			path, err := writeClientConfig(t.TempDir(), out, socksProxy{port: 12345, password: "synthetic"})
-			if err != nil {
-				t.Fatal(err)
-			}
-			cmd := exec.CommandContext(t.Context(), binary, "run", "-test", "-config", path)
-			if output, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("Xray rejected generated synthetic config: %v: %s", err, output)
+			if code := (probe.Engine{Binary: binary}).Validate(t.Context(), out); code != probe.OK {
+				t.Fatalf("Xray rejected generated synthetic config: %s", code)
 			}
 		})
 	}
+	t.Run("WebSocket without security on public address", func(t *testing.T) {
+		link := "vless://" + syntheticID + "@203.0.113.19:12443?type=ws&security=none"
+		description, err := vless.Describe(link)
+		if err != nil || !description.Supported {
+			t.Fatal("the parser should accept this synthetic link")
+		}
+		out, err := vless.Parse(link)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if code := (probe.Engine{Binary: binary}).Validate(t.Context(), out); code != probe.XrayConfig {
+			t.Fatalf("expected the pinned Xray to reject the config, got %s", code)
+		}
+	})
 }

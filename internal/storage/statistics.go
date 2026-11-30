@@ -24,7 +24,7 @@ func (s *Store) Statistics(ctx context.Context, name, nodeID, target string, now
 	if !validSubscriptionName(name) || nodeID == "" {
 		return Statistics{}, ErrInvalid
 	}
-	target, err := normalizeTarget(target)
+	target, err := NormalizeTarget(target)
 	if err != nil {
 		return Statistics{}, err
 	}

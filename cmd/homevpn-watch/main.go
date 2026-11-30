@@ -1,0 +1,123 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/monitor"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
+)
+
+const usage = `Usage: homevpn-watch -state-dir DIR [options]
+
+  -state-dir DIR          Private state directory used by homevpn-import.
+  -subscription NAME      Subscription name (default: default).
+  -xray PATH              Xray executable (default: xray).
+  -interval DURATION      Time between scheduled starts (default: 5m).
+  -parallel NUMBER        Maximum concurrent VPN checks (default: 3).
+  -timeout DURATION       Time budget for a node and for each control request (default: 10s).
+  -control-url HTTPS_URL  Direct control target (default: https://yandex.ru/internet/).
+  -vpn-url HTTPS_URL      VPN target (default: https://youtube.com/).
+  -control-url-file FILE  Private file for the direct HTTPS URL, including any query.
+  -vpn-url-file FILE      Private file for the VPN HTTPS URL, including any query.
+  -once                   Run one cycle and exit.
+`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Stdout)
+	stop()
+	os.Exit(code)
+}
+
+func run(ctx context.Context, args []string, output io.Writer) int {
+	flags := flag.NewFlagSet("homevpn-watch", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	state := flags.String("state-dir", "", "")
+	binary := flags.String("xray", "xray", "")
+	once := flags.Bool("once", false, "")
+	control := flags.String("control-url", "", "")
+	vpn := flags.String("vpn-url", "", "")
+	controlFile := flags.String("control-url-file", "", "")
+	vpnFile := flags.String("vpn-url-file", "", "")
+	name := flags.String("subscription", "default", "")
+	interval := flags.Duration("interval", monitor.DefaultInterval, "")
+	parallel := flags.Int("parallel", monitor.DefaultParallelism, "")
+	timeout := flags.Duration("timeout", monitor.DefaultTimeout, "")
+	err := flags.Parse(args)
+	if err == flag.ErrHelp {
+		fmt.Fprint(output, usage)
+		return 0
+	}
+	encoder := json.NewEncoder(output)
+	if err != nil || flags.NArg() != 0 || *state == "" || *binary == "" || *name == "" || *interval <= 0 || *parallel <= 0 || *timeout <= 0 {
+		return startupError(encoder, "invalid_arguments", 2)
+	}
+	controlURL, err := target(*control, *controlFile, monitor.DefaultControlURL)
+	if err != nil {
+		return startupError(encoder, "invalid_control_target", 2)
+	}
+	vpnURL, err := target(*vpn, *vpnFile, monitor.DefaultVPNURL)
+	if err != nil {
+		return startupError(encoder, "invalid_vpn_target", 2)
+	}
+	store, err := storage.Open(ctx, *state)
+	if err != nil {
+		if ctx.Err() != nil {
+			return 0
+		}
+		return startupError(encoder, "sqlite_open", 1)
+	}
+	defer store.Close()
+	service, err := monitor.New(monitor.Settings{
+		Subscription: *name, ControlURL: controlURL, VPNURL: vpnURL,
+		Interval: *interval, Parallelism: *parallel, Timeout: *timeout,
+	}, store, probe.Engine{Binary: *binary})
+	if err != nil {
+		return startupError(encoder, "invalid_arguments", 2)
+	}
+	var lastStatus string
+	err = service.Run(ctx, *once, func(summary monitor.Summary) error {
+		lastStatus = summary.Status
+		return encoder.Encode(summary)
+	})
+	if err != nil || (*once && lastStatus == "skipped") {
+		return 1
+	}
+	return 0
+}
+
+func target(raw, path, fallback string) (string, error) {
+	if path != "" {
+		if raw != "" {
+			return "", monitor.ErrSettings
+		}
+		text, err := privateinput.ReadFile(path)
+		if err != nil {
+			return "", monitor.ErrSettings
+		}
+		return storage.NormalizeTarget(text)
+	}
+	if raw == "" {
+		return fallback, nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.RawQuery != "" || parsed.ForceQuery {
+		return "", monitor.ErrSettings
+	}
+	return storage.NormalizeTarget(raw)
+}
+
+func startupError(encoder *json.Encoder, category string, code int) int {
+	_ = encoder.Encode(map[string]string{"status": "error", "error_category": category})
+	return code
+}

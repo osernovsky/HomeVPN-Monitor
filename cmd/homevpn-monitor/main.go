@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
@@ -82,16 +83,43 @@ func runCLI(ctx context.Context, args []string, input io.Reader, output io.Write
 	if err != nil {
 		return writeResult(output, probeFailure(ctx, "invalid_vless"), 1)
 	}
-	result := runProbe(ctx, probeOptions{
-		outbound: outbound,
-		target:   endpoint,
-		xray:     *xray,
-		timeout:  *timeout,
-	})
-	if result.Status == "ok" {
-		return writeResult(output, result, 0)
+	probeCtx, cancel := context.WithTimeout(ctx, *timeout)
+	defer cancel()
+	result := (probe.Engine{Binary: *xray}).VPN(probeCtx, outbound, endpoint, false)
+	if result.Code == probe.OK {
+		millis := result.Latency.Milliseconds()
+		return writeResult(output, probeResult{Status: "ok", DurationMS: &millis}, 0)
 	}
-	return writeResult(output, result, 1)
+	category := string(result.Code)
+	// Preserve the original single-probe CLI categories.
+	switch result.Code {
+	case probe.XrayMissing:
+		category = string(probe.XrayStart)
+	case probe.TLS:
+		category = string(probe.HTTPSRequest)
+	}
+	return writeResult(output, failure(category), 1)
+}
+
+type probeResult struct {
+	Status        string `json:"status"`
+	DurationMS    *int64 `json:"duration_ms,omitempty"`
+	ErrorCategory string `json:"error_category,omitempty"`
+}
+
+func failure(category string) probeResult {
+	return probeResult{Status: "error", ErrorCategory: category}
+}
+
+func probeFailure(ctx context.Context, category string) probeResult {
+	switch ctx.Err() {
+	case context.Canceled:
+		return failure(string(probe.Cancelled))
+	case context.DeadlineExceeded:
+		return failure(string(probe.Timeout))
+	default:
+		return failure(category)
+	}
 }
 
 func writeResult(output io.Writer, result probeResult, code int) int {

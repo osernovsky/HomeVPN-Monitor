@@ -217,7 +217,7 @@ func TestNormalizeTarget(t *testing.T) {
 		"https://TARGET.EXAMPLE.INVALID:08443/a%2Fb?token=synthetic": "https://target.example.invalid:8443/a%2Fb?token=synthetic",
 		"https://[2001:0DB8:0:0:0:0:0:1]:443?":                       "https://[2001:db8::1]/?",
 	} {
-		if got, err := normalizeTarget(input); err != nil || got != want {
+		if got, err := NormalizeTarget(input); err != nil || got != want {
 			t.Errorf("normalize(%q) = %q, %v, want %q", input, got, err, want)
 		}
 	}
@@ -225,7 +225,7 @@ func TestNormalizeTarget(t *testing.T) {
 		"http://example.invalid", "https://example.invalid#fragment", "https://user:secret@example.invalid", "https://%zz", "https:example.invalid",
 		"https://example.invalid:65536", "https://example.invalid:0", "https://example.invalid:", "https://::1", "https://[example.invalid]",
 	} {
-		if _, err := normalizeTarget(invalid); err != ErrInvalid {
+		if _, err := NormalizeTarget(invalid); err != ErrInvalid {
 			t.Errorf("invalid target returned %v", err)
 		}
 	}

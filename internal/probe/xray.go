@@ -1,16 +1,19 @@
-package main
+package probe
 
 import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
@@ -50,27 +53,52 @@ type xrayProcess struct {
 	done    chan struct{}
 }
 
-func startXray(ctx context.Context, binary, config string) (*xrayProcess, error) {
+func xrayCommand(ctx context.Context, binary, config string, validate bool) (*exec.Cmd, Code) {
 	path, err := exec.LookPath(binary)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return nil, XrayMissing
+		}
+		return nil, XrayStart
 	}
 	path, err = filepath.Abs(path)
 	if err != nil {
-		return nil, err
+		return nil, XrayStart
 	}
-	command := exec.CommandContext(ctx, path, "run", "-config", config)
+	args := []string{"run", "-config", config}
+	if validate {
+		args = append(args, "-test")
+	}
+	command := exec.CommandContext(ctx, path, args...)
 	command.Dir = filepath.Dir(config)
-	// Leave stdout and stderr disconnected: Xray errors can include secrets.
+	// An inherited confdir would be merged even with -config. Disable it and
+	// the optional browser dialer so this process uses only our configuration.
+	command.Env = slices.DeleteFunc(command.Environ(), func(pair string) bool {
+		name, _, _ := strings.Cut(pair, "=")
+		switch strings.ReplaceAll(strings.ToUpper(name), ".", "_") {
+		case "XRAY_LOCATION_CONFDIR", "XRAY_BROWSER_DIALER":
+			return true
+		}
+		return false
+	})
+	// Leave stdout and stderr disconnected. Xray can emit private settings.
+	return command, OK
+}
+
+func startXray(ctx context.Context, binary, config string) (*xrayProcess, Code) {
+	command, code := xrayCommand(ctx, binary, config, false)
+	if code != OK {
+		return nil, code
+	}
 	if err := command.Start(); err != nil {
-		return nil, err
+		return nil, XrayStart
 	}
 	process := &xrayProcess{command: command, done: make(chan struct{})}
 	go func() {
 		_ = command.Wait()
 		close(process.done)
 	}()
-	return process, nil
+	return process, OK
 }
 
 func (p *xrayProcess) stop() {
