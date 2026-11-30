@@ -1,6 +1,6 @@
 import {
   availability, availabilityText, availabilityTone, defaultDirection, numberText,
-  refreshMS, serializeRefresh, states, visibleNodes,
+  refreshMS, reliability, scoreText, serializeRefresh, states, visibleNodes, weeklyMinimumChecks,
 } from "./model.mjs";
 
 const byID = id => document.getElementById(id);
@@ -9,9 +9,10 @@ const headers = [...document.querySelectorAll("button[data-sort]")];
 const table = byID("rows");
 const transportNames = { raw: "RAW", xhttp: "XHTTP", grpc: "gRPC", ws: "WebSocket", other: "Другой транспорт" };
 const securityNames = { reality: "Reality", tls: "TLS", none: "Без TLS", other: "Другая защита" };
+const periods = [["1h", "1 ч"], ["24h", "24 ч"], ["7d", "7 д"]];
 const dateBrief = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
 const dateFull = new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeStyle: "medium" });
-const sort = { field: "name", direction: "ascending" };
+const sort = { field: controls.sort.value, direction: defaultDirection(controls.sort.value) };
 let current;
 
 function element(tag, className, text) {
@@ -126,8 +127,8 @@ function renderRow(node) {
   lines.append(name, meta);
   content.append(dot, lines);
   cell.append(content);
-  row.append(cell, latencyCell(node.last_latency_ms), latencyCell(node.average_latency_ms));
-  for (const period of ["1h", "24h", "7d"]) row.append(availabilityCell(node.windows[period]));
+  row.append(cell, latencyCell(node.average_latency_ms));
+  for (const [period] of periods) row.append(availabilityCell(node.windows[period]));
   const checked = element("td", "checked-time");
   if (node.last_checked_at) {
     checked.append(dateNode(node.last_checked_at));
@@ -135,7 +136,7 @@ function renderRow(node) {
     checked.textContent = "—";
   }
   if (node.stale) checked.append(element("span", "stale-label", "Устарело"));
-  row.append(checked);
+  row.append(checked, reliabilityCell(node));
   return row;
 }
 
@@ -152,6 +153,24 @@ function availabilityCell(window) {
   cell.title = `Доступность: ${shown}\n${detail}`;
   cell.setAttribute("aria-label", `Доступность: ${shown}. ${detail}.`);
   if (count > 0) cell.append(element("span", "metric-count", `${numberText(count)} пров.`));
+  return cell;
+}
+
+function reliabilityCell(node) {
+  const { score, preliminary } = reliability(node);
+  const shown = scoreText(score);
+  const cell = element("td", `number reliability${score === null ? " text-muted" : ""}`, shown);
+  const counts = periods.map(([key, label]) => `${label} — ${numberText(node.windows[key]?.valid ?? 0)}`);
+  const detail = [
+    score === null ? "Нет оценки надёжности" : `Взвешенная доступность · ${shown} из 100 баллов`,
+    `Валидные проверки · ${counts.join(", ")}`,
+  ];
+  if (preliminary) {
+    detail.push(`Предварительная оценка. Есть пустое окно или за 7 д меньше ${weeklyMinimumChecks} валидных проверок`);
+    cell.append(element("span", "metric-count preliminary", "Предв."));
+  }
+  cell.title = detail.join("\n");
+  cell.setAttribute("aria-label", detail.join(". "));
   return cell;
 }
 
@@ -219,5 +238,6 @@ controls.direction.addEventListener("click", () => updateSort(sort.field, true))
 controls.refresh.addEventListener("click", requestRefresh);
 for (const button of headers) button.addEventListener("click", () => updateSort(button.dataset.sort, true));
 byID("refresh-period").textContent = duration(refreshMS);
+updateSort(sort.field, false);
 requestRefresh();
 setInterval(requestRefresh, refreshMS);

@@ -10,7 +10,8 @@ export const states = Object.freeze({
   unknown: { label: "Нет проверок", tone: "neutral" },
 });
 
-const periods = new Set(["1h", "24h", "7d"]);
+const windowWeights = new Map([["1h", 50], ["24h", 30], ["7d", 20]]);
+export const weeklyMinimumChecks = 24;
 const numbers = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
 const names = new Intl.Collator("ru-RU", { numeric: true, sensitivity: "base" });
 
@@ -23,15 +24,37 @@ export function availability(window) {
   return 100 - window.failure_percent;
 }
 
+export function reliability(node) {
+  if (node.state === "unsupported") return { score: null, preliminary: false };
+
+  let weightedAvailability = 0;
+  let totalWeight = 0;
+  for (const [period, weight] of windowWeights) {
+    const value = availability(node.windows?.[period]);
+    if (value === null) continue;
+    weightedAvailability += weight * value;
+    totalWeight += weight;
+  }
+  if (totalWeight === 0) return { score: null, preliminary: false };
+
+  // Renormalize the weights over the windows with actual observations.
+  return {
+    score: weightedAvailability / totalWeight,
+    preliminary: totalWeight < 100 || node.windows["7d"].valid < weeklyMinimumChecks,
+  };
+}
+
 export function numberText(value) {
   return Number.isFinite(value) ? numbers.format(value) : "—";
 }
 
-export function availabilityText(value) {
-  if (!Number.isFinite(value)) return "—";
+export function scoreText(value) {
   const displayed = numberText(value);
-  if (value < 100 && displayed === "100") return "<100%";
-  return `${displayed}%`;
+  return displayed === "100" && value < 100 ? "<100" : displayed;
+}
+
+export function availabilityText(value) {
+  return Number.isFinite(value) ? `${scoreText(value)}%` : "—";
 }
 
 export function availabilityTone(value) {
@@ -41,23 +64,26 @@ export function availabilityTone(value) {
 }
 
 export function defaultDirection(field) {
-  return periods.has(field) ? "descending" : "ascending";
+  return field === "reliability" || windowWeights.has(field) ? "descending" : "ascending";
 }
 
 export function visibleNodes(nodes, filters, sort) {
   const query = filters.query.trim().toLocaleLowerCase("ru-RU");
-  return nodes.filter(node =>
+  const matches = nodes.filter(node =>
     (!query || node.name.toLocaleLowerCase("ru-RU").includes(query)) &&
     (!filters.transport || node.transport === filters.transport) &&
     (!filters.security || node.security === filters.security) &&
     (!filters.state || node.state === filters.state)
-  ).sort((a, b) => compare(a, b, sort));
+  );
+  const scores = sort.field === "reliability" ? new Map(matches.map(node => [node, reliability(node)])) : null;
+  return matches.sort((a, b) => compare(a, b, sort, scores));
 }
 
-function compare(a, b, sort) {
+function compare(a, b, sort, scores) {
   const direction = sort.direction === "descending" ? -1 : 1;
   const byName = names.compare(a.name, b.name) || names.compare(a.id, b.id);
   if (sort.field === "name") return direction * byName;
+  if (scores) return compareReliability(a, b, scores.get(a), scores.get(b), direction) || byName;
   const left = sortValue(a, sort.field);
   const right = sortValue(b, sort.field);
   // Missing measurements stay at the end, independently of the sort direction.
@@ -66,8 +92,19 @@ function compare(a, b, sort) {
   return direction * (left - right) || byName;
 }
 
+function compareReliability(a, b, left, right, direction) {
+  if (left.score === null) return right.score === null ? 0 : 1;
+  if (right.score === null) return -1;
+
+  // Reversing the score order leaves the state and confidence groups in place.
+  const leftFresh = a.state === "success" && !a.stale;
+  const rightFresh = b.state === "success" && !b.stale;
+  return Number(rightFresh) - Number(leftFresh) ||
+    Number(left.preliminary) - Number(right.preliminary) || direction * (left.score - right.score);
+}
+
 function sortValue(node, field) {
-  if (periods.has(field)) return availability(node.windows[field]);
+  if (windowWeights.has(field)) return availability(node.windows?.[field]);
   return Number.isFinite(node[field]) ? node[field] : null;
 }
 

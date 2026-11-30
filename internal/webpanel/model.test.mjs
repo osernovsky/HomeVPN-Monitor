@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   availability, availabilityText, availabilityTone, defaultDirection,
-  refreshMS, serializeRefresh, states, visibleNodes,
+  refreshMS, reliability, scoreText, serializeRefresh, states, visibleNodes,
 } from "./assets/model.mjs";
 
 test("availability conversion has a denominator and honest endpoints", () => {
@@ -20,16 +20,78 @@ test("availability conversion has a denominator and honest endpoints", () => {
 
 test("numerical sort uses unrounded values, placing null last both ways", () => {
   const nodes = [
-    { id: "b", name: "Узел 10", last_latency_ms: 100, windows: { "1h": { failure_percent: 0.02, valid: 9000 } } },
-    { id: "c", name: "Узел 2", last_latency_ms: 50, windows: { "1h": { failure_percent: 0.01, valid: 10000 } } },
-    { id: "a", name: "Узел 1", last_latency_ms: null, windows: { "1h": { failure_percent: null, valid: 0 } } },
+    { id: "b", name: "Узел 10", average_latency_ms: 100, windows: { "1h": { failure_percent: 0.02, valid: 9000 } } },
+    { id: "c", name: "Узел 2", average_latency_ms: 50, windows: { "1h": { failure_percent: 0.01, valid: 10000 } } },
+    { id: "a", name: "Узел 1", average_latency_ms: null, windows: { "1h": { failure_percent: null, valid: 0 } } },
   ];
   const order = (field, direction = defaultDirection(field)) => visibleNodes(nodes, { query: "" }, { field, direction }).map(n => n.id);
-  assert.deepEqual(order("last_latency_ms"), ["c", "b", "a"]);
-  assert.deepEqual(order("last_latency_ms", "descending"), ["b", "c", "a"]);
+  assert.deepEqual(order("average_latency_ms"), ["c", "b", "a"]);
+  assert.deepEqual(order("average_latency_ms", "descending"), ["b", "c", "a"]);
   assert.deepEqual(order("1h"), ["c", "b", "a"]);
   assert.deepEqual(order("1h", "ascending"), ["b", "c", "a"]);
   assert.deepEqual(order("name"), ["a", "c", "b"]);
+});
+
+function scoredNode(id, failures, { week = 24, state = "success", stale = false, name = id } = {}) {
+  const [hourFailures, dayFailures, weekFailures] = Array.isArray(failures) ? failures : [failures, failures, failures];
+  return {
+    id, name, state, stale,
+    windows: {
+      "1h": { failure_percent: hourFailures, valid: 4 },
+      "24h": { failure_percent: dayFailures, valid: 12 },
+      "7d": { failure_percent: weekFailures, valid: week },
+    },
+  };
+}
+
+test("reliability uses the fixed 50/30/20 weights and only valid windows", () => {
+  const full = scoredNode("full", [50, 20, 5]);
+  assert.deepEqual(reliability(full), { score: 68, preliminary: false });
+  assert.deepEqual(reliability(scoredNode("partial", [null, 20, 5])), { score: 86, preliminary: true });
+  assert.deepEqual(reliability(scoredNode("empty-week", [50, 20, 0], { week: 0 })), { score: 61.25, preliminary: true });
+  assert.deepEqual(reliability(scoredNode("only-week", [null, null, 5])), { score: 95, preliminary: true });
+  assert.deepEqual(reliability(scoredNode("small-week", [50, 20, 5], { week: 23 })), { score: 68, preliminary: true });
+  assert.deepEqual(reliability(scoredNode("no-success", 100, { state: "failure" })), { score: 0, preliminary: false });
+  for (const node of [scoredNode("unsupported", 0, { state: "unsupported" }), scoredNode("no-valid", null), { state: "unknown" }]) {
+    assert.deepEqual(reliability(node), { score: null, preliminary: false });
+  }
+});
+
+test("reliability order prioritizes fresh success and complete scores in both directions", () => {
+  const nodes = [
+    scoredNode("unsupported", 0, { state: "unsupported" }),
+    scoredNode("fresh-low", 35),
+    scoredNode("fresh-preliminary", 0, { week: 23 }),
+    scoredNode("stale-high", 0, { stale: true }),
+    scoredNode("last-failure", 12, { state: "failure" }),
+    scoredNode("fresh-high", 10),
+    scoredNode("other-preliminary", 5, { state: "cancelled", week: 22 }),
+    scoredNode("unknown", null, { state: "unknown" }),
+  ];
+  const order = direction => visibleNodes(nodes, { query: "" }, { field: "reliability", direction }).map(node => node.id);
+  assert.equal(defaultDirection("reliability"), "descending");
+  assert.deepEqual(order(defaultDirection("reliability")), [
+    "fresh-high", "fresh-low", "fresh-preliminary", "stale-high", "last-failure", "other-preliminary", "unknown", "unsupported",
+  ]);
+  assert.deepEqual(order("ascending"), [
+    "fresh-low", "fresh-high", "fresh-preliminary", "last-failure", "stale-high", "other-preliminary", "unknown", "unsupported",
+  ]);
+});
+
+test("reliability sorts at full precision with name and ID as ties regardless of latency", () => {
+  const nodes = [
+    { ...scoredNode("z", 0.01, { name: "Альфа" }), average_latency_ms: 1, last_latency_ms: 2 },
+    { ...scoredNode("b", 0.02, { name: "Аарон" }), average_latency_ms: 8000, last_latency_ms: null },
+    { ...scoredNode("c", 0.01, { name: "Бета" }), average_latency_ms: null, last_latency_ms: 1 },
+    { ...scoredNode("a", 0.01, { name: "Альфа" }), average_latency_ms: 9000, last_latency_ms: 9000 },
+  ];
+  const order = direction => visibleNodes(nodes, { query: "" }, { field: "reliability", direction }).map(node => node.id);
+  assert.ok(reliability(nodes[0]).score > reliability(nodes[1]).score);
+  assert.deepEqual(nodes.map(node => scoreText(reliability(node).score)), ["<100", "<100", "<100", "<100"]);
+  assert.deepEqual([null, 0, 91.67, 100].map(scoreText), ["—", "0", "91,7", "100"]);
+  assert.equal(reliability(nodes[0]).score, reliability(nodes[3]).score);
+  assert.deepEqual(order("descending"), ["a", "z", "c", "b"]);
+  assert.deepEqual(order("ascending"), ["b", "a", "z", "c"]);
 });
 
 test("filters match names, transport, security and the last outcome", () => {

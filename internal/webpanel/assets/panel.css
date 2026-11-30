@@ -81,7 +81,7 @@ h1 { margin: 0; font-size: clamp(1.9rem, 3.2vw, 2.75rem); letter-spacing: -0.055
 .table-wrap { width: 100%; overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 0.55rem; }
 table { border-collapse: separate; border-spacing: 0; table-layout: fixed; width: 100%; min-width: 48rem; font-variant-numeric: tabular-nums; }
 .node-col { width: 34%; }
-.number-col { width: 10.5%; }
+.number-col, .reliability-col { width: 10.5%; }
 .date-col { width: 13.5%; }
 th, td { padding: 0.42rem 0.9rem; }
 thead th { background: var(--soft); color: var(--muted); font-size: 0.79rem; font-weight: 620; white-space: nowrap; }
@@ -89,7 +89,7 @@ thead .groups th { height: 1.95rem; }
 thead .groups th[scope="colgroup"] { text-align: center; border-left: 1px solid var(--light-line); }
 thead .groups th[rowspan] { vertical-align: bottom; padding-bottom: 0.52rem; border-bottom: 1px solid var(--line); }
 thead .columns th { text-align: right; height: 1.7rem; padding-top: 0; border-bottom: 1px solid var(--line); }
-thead .columns th:first-child, thead .columns th:nth-child(3), thead .groups .checked { border-left: 1px solid var(--light-line); }
+thead .columns th:nth-child(-n+2), thead .groups :is(.checked, .reliability-heading) { border-left: 1px solid var(--light-line); }
 thead button { background: transparent; border: 0; padding: 0.12rem 0; color: inherit; font-size: inherit; font-weight: inherit; white-space: nowrap; }
 thead button:hover, th[aria-sort] button { color: var(--ink); }
 th[aria-sort] button::after { content: ""; display: inline-block; width: 0; height: 0; border-inline: 0.22rem solid transparent; margin-left: 0.28rem; }
@@ -110,11 +110,16 @@ tbody tr:hover td { background: #f7fafb; }
 .compact-outcome, .compact-protocol { display: none; }
 .number { white-space: nowrap; font-weight: 550; }
 .metric-count { display: none; color: var(--muted); font-size: 0.72rem; margin-top: 0.13rem; font-weight: 400; }
+.metric-count.preliminary { display: block; }
 .checked-time { white-space: nowrap; color: var(--muted); font-size: 0.78rem; }
 .checked-time .stale-label { display: block; color: var(--amber); margin-top: 0.12rem; font-size: 0.73rem; }
 .empty { color: var(--muted); text-align: center; height: 5rem; }
 .footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.55rem 1.15rem; padding-top: 0.9rem; color: var(--muted); font-size: 0.8rem; }
 .footer strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+@media (max-width: 72rem) {
+  .reliability-col { width: 7.2rem; }
+}
 
 @media (max-width: 62rem) {
   .page { width: calc(100% - 3rem); }
@@ -152,8 +157,9 @@ tbody tr:hover td { background: #f7fafb; }
   .node-col { width: 9rem; }
   .number-col { width: 4.35rem; }
   .date-col { width: 6.85rem; }
+  .reliability-col { width: 6.75rem; }
   th, td { padding-inline: 0.58rem; }
-  thead .columns th { padding-inline: 0.38rem; }
+  thead .columns th, thead .groups .reliability-heading { padding-inline: 0.38rem; }
   thead .columns th[aria-sort] button::after { margin-left: 0.13rem; border-inline-width: 0.17rem; }
   thead .groups th.availability-group { text-align: left; padding-inline-start: 0.16rem; font-size: 0.75rem; letter-spacing: -0.025em; }
   tbody td { height: 3.65rem; }

@@ -52,11 +52,11 @@
         </select></span></label>
         <div class="sort-controls">
           <label>Сортировка<span class="select"><select id="sort">
-            <option value="name">По названию</option><option value="last_latency_ms">Последняя задержка</option>
+            <option value="reliability">Надёжность</option><option value="name">По названию</option>
             <option value="average_latency_ms">Средняя задержка</option><option value="1h">Доступность · 1 ч</option>
             <option value="24h">Доступность · 24 ч</option><option value="7d">Доступность · 7 д</option>
           </select></span></label>
-          <button id="direction" type="button" class="direction" aria-label="Изменить направление сортировки">А–Я</button>
+          <button id="direction" type="button" class="direction" aria-label="Изменить направление сортировки">Убыв.</button>
         </div>
         <div id="result-count" class="result-count" aria-live="polite"></div>
       </div>
@@ -65,18 +65,19 @@
       <div class="table-wrap" role="region" aria-label="Статистика VPN-узлов" aria-describedby="scroll-note" tabindex="0">
         <table aria-label="Статистика VPN-узлов">
           <colgroup><col class="node-col"></colgroup>
-          <colgroup><col class="number-col" span="2"></colgroup>
+          <colgroup><col class="number-col"></colgroup>
           <colgroup><col class="number-col" span="3"></colgroup>
           <colgroup><col class="date-col"></colgroup>
+          <colgroup><col class="reliability-col"></colgroup>
           <thead>
             <tr class="groups">
-              <th scope="col" rowspan="2" class="node-cell" aria-sort="ascending"><button type="button" data-sort="name">Узел</button></th>
-              <th scope="colgroup" colspan="2">Задержка</th>
+              <th scope="col" rowspan="2" class="node-cell"><button type="button" data-sort="name">Узел</button></th>
+              <th scope="colgroup">Задержка</th>
               <th scope="colgroup" colspan="3" class="availability-group">Доступность</th>
               <th scope="col" rowspan="2" class="checked">Проверено</th>
+              <th scope="col" rowspan="2" class="number reliability-heading" aria-sort="descending"><button type="button" data-sort="reliability">Надёжность</button></th>
             </tr>
             <tr class="columns">
-              <th scope="col"><button type="button" data-sort="last_latency_ms">Посл., мс</button></th>
               <th scope="col"><button type="button" data-sort="average_latency_ms">Сред., мс</button></th>
               <th scope="col"><button type="button" data-sort="1h">1 ч</button></th>
               <th scope="col"><button type="button" data-sort="24h">24 ч</button></th>
