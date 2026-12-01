@@ -42,11 +42,16 @@ type handler struct {
 	capture func(context.Context) (status.Snapshot, error)
 	slots   chan struct{}
 	manage  *management
+	address netip.AddrPort
 }
 
-func NewHandler(stateDir string, settings status.Settings, xray string) http.Handler {
+func NewHandler(stateDir string, settings status.Settings, xray string, address netip.AddrPort) http.Handler {
 	importer := subscription.NewImporter().WithCompatibility(monitorconfig.XrayResolver(stateDir, xray))
-	return newHandler(stateDir, settings, importer)
+	h := newHandler(stateDir, settings, importer)
+	if address.IsValid() {
+		h.address = netip.AddrPortFrom(address.Addr().Unmap(), address.Port())
+	}
+	return h
 }
 
 func newHandler(stateDir string, settings status.Settings, importer *subscription.Importer) *handler {
@@ -66,17 +71,18 @@ func newHandler(stateDir string, settings status.Settings, importer *subscriptio
 	}
 }
 
-// ListenAddress keeps this unauthenticated private stage on loopback, even
-// when the operator selects a different address or port.
+// ListenAddress accepts one concrete private or loopback address.
 func ListenAddress(address string) (string, error) {
 	host, port, err := net.SplitHostPort(address)
-	if err != nil || !loopbackHost(host) || !validPort(port) {
-		return "", errors.New("invalid_listen_address")
-	}
 	if strings.EqualFold(host, "localhost") {
 		host = "127.0.0.1"
 	}
-	return net.JoinHostPort(host, port), nil
+	ip, ipErr := netip.ParseAddr(host)
+	if err != nil || ipErr != nil || ip.Zone() != "" || !validPort(port) ||
+		(!ip.Unmap().IsLoopback() && !ip.Unmap().IsPrivate()) {
+		return "", errors.New("invalid_listen_address")
+	}
+	return net.JoinHostPort(ip.Unmap().String(), port), nil
 }
 
 func loopbackHost(host string) bool {
@@ -92,18 +98,31 @@ func validPort(port string) bool {
 	return err == nil
 }
 
-func localRequest(r *http.Request) bool {
-	host, port, err := net.SplitHostPort(r.Host)
+func loopbackAuthority(authority string) bool {
+	host, port, err := net.SplitHostPort(authority)
 	if err != nil {
-		host = r.Host
+		host = authority
 		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 			host = host[1 : len(host)-1]
 		}
 	} else if !validPort(port) {
 		return false
 	}
-	// A non-loopback Host can be sent to a loopback socket through DNS rebinding.
-	if !loopbackHost(host) || strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+	return loopbackHost(host)
+}
+
+func (h *handler) localRequest(r *http.Request) bool {
+	// Browsers must address this listener directly. A DNS name cannot acquire
+	// access by resolving to the listener or sending forwarding headers.
+	allowedHost := loopbackAuthority(r.Host)
+	if h.address.IsValid() && !h.address.Addr().IsLoopback() {
+		allowedHost = strings.EqualFold(r.Host, h.address.String())
+		if h.address.Port() == 80 {
+			allowedHost = allowedHost || strings.EqualFold(r.Host, strings.TrimSuffix(h.address.String(), ":80"))
+		}
+	}
+	site := r.Header.Values("Sec-Fetch-Site")
+	if !allowedHost || len(site) > 1 || (len(site) == 1 && strings.EqualFold(site[0], "cross-site")) {
 		return false
 	}
 	origins := r.Header.Values("Origin")
@@ -118,7 +137,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Set("Cross-Origin-Resource-Policy", "same-origin")
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-	if !localRequest(r) {
+	if !h.localRequest(r) {
 		writeError(w, http.StatusForbidden, "forbidden_request")
 		return
 	}

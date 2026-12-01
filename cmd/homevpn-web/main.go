@@ -31,7 +31,7 @@ const usage = `Usage: homevpn-web -state-dir DIR [options]
   -vpn-url-file FILE     Private file with the complete VPN target, including any query.
   -interval DURATION     Fallback display interval (default: 5m).
   -stale-after DURATION  Override the staleness threshold (default: twice the interval).
-  -listen HOST:PORT      Loopback HTTP listener (default: 127.0.0.1:8080).
+  -listen IP:PORT        Private or loopback HTTP listener (default: 127.0.0.1:8080).
 
   A live watcher confirmation supersedes the fallback target and interval.
 `
@@ -80,7 +80,7 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	server := &http.Server{
 		Handler: webpanel.NewHandler(*stateDir, status.Settings{
 			Subscription: *name, Target: target, Interval: *interval, StaleAfter: *staleAfter,
-		}, *xray),
+		}, *xray, listener.Addr().(*net.TCPAddr).AddrPort()),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      65 * time.Second,
