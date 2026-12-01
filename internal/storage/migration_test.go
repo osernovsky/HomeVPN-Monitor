@@ -16,6 +16,9 @@ import (
 
 func legacyFixture(t *testing.T, dir, source string) *sql.DB {
 	t.Helper()
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, databaseName)
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -46,7 +49,7 @@ func TestExplicitV1MigrationOnConsistentBackup(t *testing.T) {
 		}
 		fmt.Fprintln(w, nodeA)
 	})
-	dir, copyDir := t.TempDir(), t.TempDir()
+	dir, copyDir := filepath.Join(t.TempDir(), "legacy"), filepath.Join(t.TempDir(), "backup")
 	legacy := legacyFixture(t, dir, endpoint+"/saved?key=synthetic-source")
 	id := fixtureID(t, nodeA)
 	writer := openStore(t, dir)
@@ -61,6 +64,9 @@ func TestExplicitV1MigrationOnConsistentBackup(t *testing.T) {
 	}
 	if _, err := writer.RefreshSubscription(t.Context(), subscriptionName, "", importer); !errors.Is(err, ErrMigration) {
 		t.Fatal("an ordinary import upgraded an existing database or lost its modification guard")
+	}
+	if err := os.Mkdir(copyDir, 0o700); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := legacy.Exec("VACUUM INTO ?", filepath.Join(copyDir, databaseName)); err != nil {
 		t.Fatal(err)
@@ -118,7 +124,7 @@ func TestExplicitV1MigrationOnConsistentBackup(t *testing.T) {
 }
 
 func TestBadMigrationRollsBackItsSchema(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "legacy")
 	db := legacyFixture(t, dir, "https://synthetic.example.invalid/")
 	if _, err := db.Exec("CREATE TABLE subscription_imports (conflict TEXT)"); err != nil {
 		t.Fatal(err)

@@ -135,7 +135,8 @@ func nodeID(t *testing.T, uri string) string {
 func TestWebImportPreservesHistorySourceAndOriginalURI(t *testing.T) {
 	loading, release := make(chan struct{}), make(chan struct{})
 	const target = "https://vpn.example.invalid/headers"
-	h, cli, base := testManagement(t, t.TempDir(), target, func(w http.ResponseWriter, r *http.Request) {
+	dir := filepath.Join(t.TempDir(), "private-state")
+	h, cli, base := testManagement(t, dir, target, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/initial":
 			fmt.Fprintln(w, fixtureA+"\n"+fixtureB)
