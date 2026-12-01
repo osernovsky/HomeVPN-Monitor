@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/buildinfo"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
@@ -28,6 +29,9 @@ const usage = `Usage: homevpn-monitor -vless-file FILE (-url HTTPS_URL | -url-fi
 `
 
 func main() {
+	if buildinfo.PrintVersion(os.Args[1:], os.Stdout) {
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	code := runCLI(ctx, os.Args[1:], os.Stdin, os.Stdout)

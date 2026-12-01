@@ -1,0 +1,25 @@
+[Unit]
+Description=HomeVPN Monitor private web panel
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+User=homevpn
+Group=homevpn
+StateDirectory=homevpn-monitor
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/homevpn-monitor
+UMask=0077
+EnvironmentFile=/etc/homevpn-monitor/homevpn.env
+ExecStart=/opt/homevpn-monitor/current/bin/homevpn-web -state-dir /var/lib/homevpn-monitor -subscription ${HOMEVPN_SUBSCRIPTION} -xray ${HOMEVPN_XRAY} -interval ${HOMEVPN_INTERVAL} -vpn-url ${HOMEVPN_VPN_URL} -vpn-url-file ${HOMEVPN_VPN_FILE} -listen ${HOMEVPN_LISTEN}
+Restart=on-failure
+RestartSec=3s
+KillMode=mixed
+TimeoutStopSec=75s
+NoNewPrivileges=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

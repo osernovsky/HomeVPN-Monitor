@@ -89,3 +89,59 @@ jobs:
           go build -o "$RUNNER_TEMP/" ./cmd/...
           "$RUNNER_TEMP/homevpn-status" -h >/dev/null
           "$RUNNER_TEMP/homevpn-web" -h >/dev/null
+
+  linux-package:
+    name: Linux package and systemd (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+            xray_asset: Xray-linux-64.zip
+            xray_sha256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            xray_asset: Xray-linux-arm64-v8a.zip
+            xray_sha256: 64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 18
+    env:
+      GOTOOLCHAIN: local
+      CGO_ENABLED: '0'
+      ARCH: ${{ matrix.arch }}
+      XRAY_ASSET: ${{ matrix.xray_asset }}
+      XRAY_SHA256: ${{ matrix.xray_sha256 }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Build reproducible archives
+        run: |
+          packaging/build-linux.sh HEAD "$ARCH" "$RUNNER_TEMP/initial"
+          packaging/build-linux.sh HEAD "$ARCH" "$RUNNER_TEMP/repeated"
+          diff -r "$RUNNER_TEMP/initial" "$RUNNER_TEMP/repeated"
+          (cd "$RUNNER_TEMP/initial" && sha256sum --check --strict ./*.sha256)
+          simulated_update=$(git -c user.name=Fixture -c user.email=fixture@example.invalid \
+            commit-tree "$(git rev-parse 'HEAD^{tree}')" -p HEAD -m 'Synthetic update')
+          packaging/build-linux.sh "$simulated_update" "$ARCH" "$RUNNER_TEMP/update"
+      - name: Install verified Xray and test on the native architecture
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --disable --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 90 --retry 2 \
+            --output "$XRAY_ASSET" "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/$XRAY_ASSET"
+          printf '%s  %s\n' "$XRAY_SHA256" "$XRAY_ASSET" | sha256sum --check --strict
+          unzip -p "$XRAY_ASSET" xray > xray
+          chmod 755 xray
+          ./xray version
+          cd "$GITHUB_WORKSPACE"
+          HOMEVPN_TEST_XRAY="$RUNNER_TEMP/xray" go test -count=1 ./...
+      - name: Verify install, update and cold boot under systemd
+        run: |
+          packaging/tests/systemd.sh "$RUNNER_TEMP"/initial/*.tar.gz "$RUNNER_TEMP"/update/*.tar.gz "$RUNNER_TEMP/xray"
