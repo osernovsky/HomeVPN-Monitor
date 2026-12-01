@@ -26,11 +26,13 @@ const usage = `Usage: homevpn-web -state-dir DIR [options]
 
   -state-dir DIR          Existing private SQLite state directory.
   -subscription NAME     Subscription name (default: default).
-  -vpn-url HTTPS_URL     VPN target without a query (default: https://youtube.com/).
+  -vpn-url HTTPS_URL     Fallback VPN target (default: https://youtube.com/).
   -vpn-url-file FILE     Private file with the complete VPN target, including any query.
-  -interval DURATION     Monitoring interval shown in the panel (default: 5m).
+  -interval DURATION     Fallback display interval (default: 5m).
   -stale-after DURATION  Override the staleness threshold (default: twice the interval).
   -listen HOST:PORT      Loopback HTTP listener (default: 127.0.0.1:8080).
+
+  A live watcher confirmation supersedes the fallback target and interval.
 `
 
 func main() {
@@ -79,7 +81,7 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 		}),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      8 * time.Second,
+		WriteTimeout:      28 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),

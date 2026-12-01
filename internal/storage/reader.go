@@ -21,7 +21,8 @@ const (
 
 // Reader opens the existing Store schema without access to the write API.
 type Reader struct {
-	db *sql.DB
+	db      *sql.DB
+	version int
 }
 
 // OpenReader checks the existing private state and opens SQLite without
@@ -73,9 +74,10 @@ func (r *Reader) checkSchema(ctx context.Context) error {
 	if err != nil {
 		return readerError(err)
 	}
-	if application != applicationID || version != schemaVersion || journalMode != "delete" {
+	if application != applicationID || (version != schemaVersion && version != legacyVersion) || journalMode != "delete" {
 		return ErrSchema
 	}
+	r.version = version
 	return nil
 }
 

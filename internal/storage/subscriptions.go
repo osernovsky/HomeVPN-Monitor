@@ -22,6 +22,9 @@ func (s *Store) RefreshSubscription(ctx context.Context, name, source string, im
 	if !validSubscriptionName(name) || importer == nil {
 		return subscription.Report{}, ErrInvalid
 	}
+	if s.version != schemaVersion {
+		return subscription.Report{}, ErrMigration
+	}
 	previous, err := s.loadSubscription(ctx, name, false)
 	if err != nil {
 		return subscription.Report{}, err
@@ -30,6 +33,7 @@ func (s *Store) RefreshSubscription(ctx context.Context, name, source string, im
 		source = previous.source
 	}
 	if source == "" {
+		s.noteImportFailure(ctx, name, subscription.Report{}, ErrSource)
 		return subscription.Report{}, ErrSource
 	}
 	// The HTTPS request must not hold a SQLite write lock. Check the stored
@@ -37,11 +41,13 @@ func (s *Store) RefreshSubscription(ctx context.Context, name, source string, im
 	// refresh another invocation committed while this request was in flight.
 	result, err := importer.Refresh(ctx, source, previous.snapshot)
 	if err != nil {
+		s.noteImportFailure(ctx, name, result.Report, err)
 		return result.Report, err
 	}
 	err = s.saveSubscription(ctx, name, source, previous.revision, result)
 	if err != nil {
 		result.Report.Changes = subscription.ChangeCounts{}
+		s.noteImportFailure(ctx, name, result.Report, err)
 	}
 	return result.Report, err
 }
@@ -149,6 +155,6 @@ func (s *Store) saveSubscription(ctx context.Context, name, source string, revis
 				return err
 			}
 		}
-		return nil
+		return recordImport(ctx, tx, name, result.Report, "")
 	})
 }

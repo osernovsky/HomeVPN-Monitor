@@ -27,25 +27,45 @@ const (
 	ErrPermissions Error = "unsafe_storage_permissions"
 	ErrDatabase    Error = "storage_database"
 	ErrSchema      Error = "unsupported_storage_schema"
+	ErrMigration   Error = "storage_migration_required"
 )
 
 const (
 	databaseName  = "homevpn.sqlite3"
 	applicationID = 0x4856504d // HVPM
-	schemaVersion = 1
+	legacyVersion = 1
+	schemaVersion = 2
 )
 
 //go:embed schema.sql
 var schemaV1 string
 
+//go:embed migration_002.sql
+var migrationV2 string
+
 type Store struct {
-	db *sql.DB
+	db      *sql.DB
+	version int
 }
 
 // Open creates or opens the database in a dedicated, private state directory.
 // Use a trusted parent directory and keep runtime state outside the checkout.
 func Open(ctx context.Context, dir string) (*Store, error) {
-	path, err := prepareDatabase(dir)
+	return open(ctx, dir, false)
+}
+
+// Migrate explicitly upgrades an existing database. Ordinary readers and
+// writers never upgrade a database they find on disk.
+func Migrate(ctx context.Context, dir string) error {
+	store, err := open(ctx, dir, true)
+	if err != nil {
+		return err
+	}
+	return store.Close()
+}
+
+func open(ctx context.Context, dir string, upgrade bool) (*Store, error) {
+	path, err := prepareDatabase(dir, !upgrade)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +83,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 	// write lock and busy timeout also protect concurrent Store instances.
 	db.SetMaxOpenConns(1)
 	store := &Store{db: db}
-	if err := store.migrate(ctx); err != nil {
+	if err := store.prepareSchema(ctx, upgrade); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -72,7 +92,7 @@ func Open(ctx context.Context, dir string) (*Store, error) {
 
 func (s *Store) Close() error { return dbError(s.db.Close()) }
 
-func prepareDatabase(dir string) (string, error) {
+func prepareDatabase(dir string, create bool) (string, error) {
 	if dir == "" {
 		return "", ErrInvalid
 	}
@@ -80,8 +100,10 @@ func prepareDatabase(dir string) (string, error) {
 	if err != nil {
 		return "", ErrInvalid
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", ErrPermissions
+	if create {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return "", ErrPermissions
+		}
 	}
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() || info.Mode() != os.ModeDir|0o700 {
@@ -91,13 +113,15 @@ func prepareDatabase(dir string) (string, error) {
 	// Create the file ourselves so it starts at 0600 regardless of SQLite's
 	// defaults. SQLite then uses the database mode for its rollback journal.
 	path := filepath.Join(dir, databaseName)
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		if file.Close() != nil {
-			return "", ErrDatabase
+	if create {
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err == nil {
+			if file.Close() != nil {
+				return "", ErrDatabase
+			}
+		} else if !errors.Is(err, os.ErrExist) {
+			return "", ErrPermissions
 		}
-	} else if !errors.Is(err, os.ErrExist) {
-		return "", ErrPermissions
 	}
 	for _, suffix := range []string{"", "-journal", "-wal", "-shm"} {
 		info, err := os.Lstat(path + suffix)
@@ -111,7 +135,7 @@ func prepareDatabase(dir string) (string, error) {
 	return path, nil
 }
 
-func (s *Store) migrate(ctx context.Context) error {
+func (s *Store) prepareSchema(ctx context.Context, upgrade bool) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		// Use SQLite's default rollback journal. Leave the journal mode of an
 		// existing file alone, including when the file belongs to another app.
@@ -131,8 +155,14 @@ func (s *Store) migrate(ctx context.Context) error {
 		}
 		switch {
 		case application == applicationID && version == schemaVersion:
+			s.version = schemaVersion
 			return nil
-		case application == 0 && version == 0:
+		case application == applicationID && version == legacyVersion:
+			if !upgrade {
+				s.version = legacyVersion
+				return nil
+			}
+		case application == 0 && version == 0 && !upgrade:
 			var objects int
 			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_schema").Scan(&objects); err != nil {
 				return err
@@ -140,11 +170,17 @@ func (s *Store) migrate(ctx context.Context) error {
 			if objects != 0 {
 				return ErrSchema
 			}
-			_, err := tx.ExecContext(ctx, schemaV1)
-			return err
+			if _, err := tx.ExecContext(ctx, schemaV1); err != nil {
+				return err
+			}
 		default:
 			return ErrSchema
 		}
+		if _, err := tx.ExecContext(ctx, migrationV2); err != nil {
+			return err
+		}
+		s.version = schemaVersion
+		return nil
 	})
 }
 

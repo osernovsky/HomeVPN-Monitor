@@ -2,6 +2,7 @@ import {
   availability, availabilityText, availabilityTone, defaultDirection, numberText,
   refreshMS, reliability, scoreText, serializeRefresh, states, visibleNodes, weeklyMinimumChecks,
 } from "./model.mjs";
+import { initializeSettings, nodeCopyButton } from "./settings.mjs";
 
 const byID = id => document.getElementById(id);
 const controls = Object.fromEntries(["search", "transport", "security", "state", "sort", "direction", "refresh"].map(id => [id, byID(id)]));
@@ -124,7 +125,9 @@ function renderRow(node) {
     protocolLabel.textContent = protocol;
   }
   meta.append(protocolLabel, outcome);
-  lines.append(name, meta);
+  const title = element("span", "node-title");
+  title.append(name, nodeCopyButton(node.id));
+  lines.append(title, meta);
   content.append(dot, lines);
   cell.append(content);
   row.append(cell, latencyCell(node.average_latency_ms));
@@ -228,7 +231,15 @@ function showRefreshError(error) {
 const refresh = serializeRefresh(fetchSnapshot, renderSnapshot, showRefreshError);
 function requestRefresh() {
   controls.refresh.disabled = true;
-  void refresh().finally(() => { controls.refresh.disabled = false; });
+  return refresh().finally(() => { controls.refresh.disabled = false; });
+}
+
+function refreshAfterChange() {
+  if (controls.refresh.disabled) {
+    void requestRefresh().then(requestRefresh);
+  } else {
+    void requestRefresh();
+  }
 }
 
 controls.search.addEventListener("input", renderRows);
@@ -239,5 +250,6 @@ controls.refresh.addEventListener("click", requestRefresh);
 for (const button of headers) button.addEventListener("click", () => updateSort(button.dataset.sort, true));
 byID("refresh-period").textContent = duration(refreshMS);
 updateSort(sort.field, false);
+initializeSettings(refreshAfterChange);
 requestRefresh();
 setInterval(requestRefresh, refreshMS);
