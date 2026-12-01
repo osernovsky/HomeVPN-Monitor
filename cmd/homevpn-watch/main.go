@@ -14,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/buildinfo"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/monitor"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/monitorconfig"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
@@ -40,6 +41,9 @@ const usage = `Usage: homevpn-watch -state-dir DIR [options]
 `
 
 func main() {
+	if buildinfo.PrintVersion(os.Args[1:], os.Stdout) {
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout)
 	stop()

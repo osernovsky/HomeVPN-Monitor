@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/buildinfo"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/monitorconfig"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
@@ -37,6 +38,9 @@ type response struct {
 }
 
 func main() {
+	if buildinfo.PrintVersion(os.Args[1:], os.Stdout) {
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdin, os.Stdout, nil)
 	stop()

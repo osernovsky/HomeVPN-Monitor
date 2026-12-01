@@ -2,10 +2,12 @@
 package webpanel
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
 	"errors"
+	"html"
 	"net"
 	"net/http"
 	"net/netip"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/buildinfo"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/monitorconfig"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/status"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
@@ -175,6 +178,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "asset_unavailable")
 		return
+	}
+	if entry.name == "index.html" {
+		data = bytes.ReplaceAll(data, []byte("{{version}}"), []byte(html.EscapeString(buildinfo.Version())))
 	}
 	header.Set("Content-Type", entry.contentType)
 	header.Set("Content-Length", strconv.Itoa(len(data)))
