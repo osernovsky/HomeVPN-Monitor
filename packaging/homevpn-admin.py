@@ -83,7 +83,7 @@ def stage_release(source):
     if not RELEASE_ID.fullmatch(identifier) or not host_arch or architecture != host_arch:
         raise ValueError("invalid release metadata or wrong host architecture")
     destination = RELEASES / identifier
-    payload = ("BUILD", "homevpn-admin", "homevpn.env", "INSTALL.md", "RELEASE-v0.4.0.md",
+    payload = ("BUILD", "homevpn-admin", "homevpn.env", "INSTALL.md", "RELEASE.md",
                "LICENSE", "DEPENDENCIES", "bin", "licenses", "systemd")
     if destination.exists():
         # A release ID always selects the first installed copy.
@@ -92,7 +92,8 @@ def stage_release(source):
         return destination
     with tempfile.TemporaryDirectory(dir=RELEASES) as temporary:
         staged = Path(temporary) / identifier
-        staged.mkdir(mode=0o755)
+        staged.mkdir()
+        staged.chmod(0o755)
         for name in payload:
             incoming = source / name
             if incoming.is_dir():
@@ -126,6 +127,7 @@ def initial_install(source):
     if CURRENT.is_symlink():
         if CURRENT.resolve(strict=True) != release:
             raise ValueError("another release is active; use update")
+        systemctl("daemon-reload")
         print(release.name)
         return
     if not (CONFIG / "homevpn.env").exists():

@@ -62,7 +62,8 @@ done
 install -m 0755 packaging/homevpn-admin.py "$release/homevpn-admin"
 cp packaging/systemd/*.service "$release/systemd/"
 cp packaging/homevpn.env "$release/homevpn.env"
-cp docs/INSTALL.md docs/RELEASE-v0.4.0.md "$release/"
+cp docs/INSTALL.md "$release/"
+cp "docs/RELEASE-$version.md" "$release/RELEASE.md"
 printf '%s\n%s\n%s\n' "$version" "$commit" "$GOARCH" > "$release/BUILD"
 tar --sort=name --format=ustar --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
     --mode='u+rwX,go+rX,go-w' -cf - -C "$work" "$name" | gzip -n > "$work/$name.tar.gz"

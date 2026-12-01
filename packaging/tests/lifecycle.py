@@ -176,7 +176,13 @@ def install_and_exercise():
     run(CURRENT / "homevpn-admin", "rollback", release_id(first))
     wait_for(lambda: confirm(2), "after version rollback")
     assert set(rows) <= set(observations()) and CURRENT.resolve().name == release_id(first)
+    view = settings()
+    request("/api/settings/monitoring", {"revision": view["monitoring"]["saved"]["revision"],
+            "interval_minutes": 1, "parallelism": 3, "timeout_seconds": 10, "control_url": "", "vpn_url": ""}, view["csrf_token"])
+    wait_for(lambda: confirm(3), "changed setting before restore")
+    assert (STATE / "monitor-settings.json").read_bytes() != saved
     run("systemctl", "stop", *UNITS)
+    ENV.write_text(config.replace("HOMEVPN_TIMEOUT=10s", "HOMEVPN_TIMEOUT=11s"))
     run(CURRENT / "homevpn-admin", "restore", backup)
     assert observations() == backed_up and DB.stat().st_ino == live_inode
     assert ENV.read_text() == config and (STATE / "monitor-settings.json").read_bytes() == saved
