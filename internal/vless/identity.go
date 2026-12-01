@@ -38,9 +38,8 @@ func Describe(raw string) (Description, error) {
 		return Description{}, err
 	}
 	transport, security := params["type"], params["security"]
-	supported := validationErr == nil && (security == "tls" || security == "reality" || (security == "none" && transport == "ws"))
 	return Description{
-		ID: identity, Name: uri.name, Supported: supported,
+		ID: identity, Name: uri.name, Supported: validationErr == nil,
 		Transport: knownValue(transport, "raw", "ws", "grpc", "xhttp"),
 		Security:  knownValue(security, "none", "tls", "reality"),
 	}, nil

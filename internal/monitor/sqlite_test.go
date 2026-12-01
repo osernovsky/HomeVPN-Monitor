@@ -16,6 +16,7 @@ import (
 	"github.com/osernovsky/HomeVPN-Monitor/internal/status"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testxray"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
@@ -51,7 +52,7 @@ func TestManualImportDuringCycleAndHistoryAfterRestart(t *testing.T) {
 	t.Cleanup(server.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	importer := subscription.NewImporterWithRoots(roots)
+	importer := testxray.Importer(roots)
 	refresh := func(path string, want subscription.ChangeCounts) {
 		t.Helper()
 		report, err := importerStore.RefreshSubscription(t.Context(), settings.Subscription, server.URL+path, importer)

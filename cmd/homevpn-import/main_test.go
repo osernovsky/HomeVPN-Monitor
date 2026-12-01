@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
@@ -12,7 +13,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testxray"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
 func TestCLIPrivateInputAndRedaction(t *testing.T) {
@@ -52,17 +56,24 @@ func TestCLIPrivateInputAndRedaction(t *testing.T) {
 
 func TestCLIStatePersistsAndOutputIsRedacted(t *testing.T) {
 	const fixture = "vless://11111111-1111-4111-8111-111111111111@node.example.invalid:443?security=tls#SyntheticDisplayName"
+	const rejected = "vless://11111111-1111-4111-8111-111111111111@rejected.example.invalid:443?security=none&type=ws"
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/broken" {
 			fmt.Fprintln(w, fixture+"\nvless://malformed")
 			return
 		}
-		fmt.Fprintln(w, fixture)
+		fmt.Fprintln(w, fixture+"\n"+rejected+"\nssh://synthetic@foreign.example.invalid:22\n"+fixture)
 	}))
 	t.Cleanup(server.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	importer := subscription.NewImporterWithRoots(roots)
+	engine := testxray.Engine{Check: func(_ context.Context, out vless.Outbound) probe.Code {
+		if out.StreamSettings["security"] == "none" {
+			return probe.XrayConfig
+		}
+		return probe.OK
+	}}
+	importer := testxray.Importer(roots).WithCompatibility(engine.Resolve)
 	state := filepath.Join(t.TempDir(), "private-state")
 	for _, test := range []struct {
 		path     string
@@ -87,10 +98,24 @@ func TestCLIStatePersistsAndOutputIsRedacted(t *testing.T) {
 		if json.Unmarshal(output.Bytes(), &result) != nil || code != test.code || result.Category != test.category || result.Report.Changes != test.changes {
 			t.Fatal("unexpected response or exit status from the SQLite import")
 		}
-		for _, private := range []string{"synthetic-private", "synthetic-subscription", state, "node.example.invalid", "SyntheticDisplayName", "11111111-1111"} {
+		if code == 0 && (result.Status != "ok" || !result.Report.Committed || result.Report.Accepted != 1 || result.Report.Rows != 4 ||
+			result.Report.XrayRejected != 1 || result.Report.Foreign != 1 || result.Report.Duplicates != 1 || result.Report.Uncommitted != 0) {
+			t.Fatal("the committed CLI report did not partition its rows")
+		}
+		if code != 0 && (result.Status != "error" || result.Report.Committed || result.Report.Accepted != 0) {
+			t.Fatal("the CLI claimed a failed import was committed")
+		}
+		for _, private := range []string{"synthetic-private", "synthetic-subscription", state, "node.example.invalid", "rejected.example.invalid", "SyntheticDisplayName", "11111111-1111"} {
 			if strings.Contains(output.String(), private) {
 				t.Fatal("SQLite import revealed private data")
 			}
 		}
+	}
+	var output bytes.Buffer
+	code := run(t.Context(), []string{"-url-file", "-"}, strings.NewReader(server.URL), &output, importer)
+	var preview response
+	if json.Unmarshal(output.Bytes(), &preview) != nil || code != 0 || preview.Status != "preview" || preview.Report.Compatible != 1 ||
+		preview.Report.Committed || preview.Report.Accepted != 0 || preview.Report.Uncommitted != 1 {
+		t.Fatal("a one-off preview claimed a SQLite commit")
 	}
 }

@@ -17,7 +17,7 @@ import (
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/status"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
-	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testxray"
 )
 
 func request(handler http.Handler, method, path string) *httptest.ResponseRecorder {
@@ -27,7 +27,7 @@ func request(handler http.Handler, method, path string) *httptest.ResponseRecord
 }
 
 func TestEmbeddedReadOnlyRoutes(t *testing.T) {
-	h := NewHandler(t.TempDir(), status.Settings{})
+	h := NewHandler(t.TempDir(), status.Settings{}, "")
 	for _, test := range []struct{ path, mediaType, text string }{
 		{"/", "text/html", "HomeVPN Monitor"}, {"/assets/panel.css", "text/css", "font-variant-numeric"},
 		{"/assets/panel.mjs", "text/javascript", "textContent"}, {"/assets/model.mjs", "text/javascript", "serializeRefresh"},
@@ -75,7 +75,7 @@ func TestLoopbackAndBrowserOriginGuards(t *testing.T) {
 			t.Fatalf("unsafe or invalid listener accepted: %s", address)
 		}
 	}
-	h := NewHandler(t.TempDir(), status.Settings{})
+	h := NewHandler(t.TempDir(), status.Settings{}, "")
 	for _, test := range []struct{ host, origin, fetchSite string }{
 		{"other.example.invalid", "", ""}, {"127.0.0.1:8080", "http://other.example.invalid", ""},
 		{"localhost:8080", "", "cross-site"}, {"localhost:8080", "null", ""},
@@ -110,7 +110,7 @@ func TestSnapshotUsesStoreAndTreatsNodeNameAsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { writer.Close() })
-	if _, err := writer.RefreshSubscription(t.Context(), "fixture", server.URL+"/private-subscription", subscription.NewImporterWithRoots(roots)); err != nil {
+	if _, err := writer.RefreshSubscription(t.Context(), "fixture", server.URL+"/private-subscription", testxray.Importer(roots)); err != nil {
 		t.Fatal(err)
 	}
 	nodes, err := writer.ActiveNodes(t.Context(), "fixture")
@@ -126,7 +126,7 @@ func TestSnapshotUsesStoreAndTreatsNodeNameAsData(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	h := NewHandler(dir, status.Settings{Subscription: "fixture", Target: target, Interval: 5 * time.Minute})
+	h := NewHandler(dir, status.Settings{Subscription: "fixture", Target: target, Interval: 5 * time.Minute}, "")
 	response := request(h, http.MethodGet, "/api/snapshot")
 	var snapshot status.Snapshot
 	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &snapshot) != nil || len(snapshot.Nodes) != 1 {
@@ -167,7 +167,7 @@ func TestSnapshotUsesStoreAndTreatsNodeNameAsData(t *testing.T) {
 
 func TestMissingDatabaseAndConcurrentReadLimit(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private-fixture")
-	response := request(NewHandler(dir, status.Settings{}), http.MethodGet, "/api/snapshot")
+	response := request(NewHandler(dir, status.Settings{}, ""), http.MethodGet, "/api/snapshot")
 	if response.Code != 503 || !strings.Contains(response.Body.String(), `"error_category":"storage_missing"`) || strings.Contains(response.Body.String(), dir) {
 		t.Fatal("missing storage did not return a fixed diagnostic")
 	}

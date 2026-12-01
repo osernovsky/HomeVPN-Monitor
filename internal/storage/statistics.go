@@ -47,7 +47,7 @@ const singleStatistics = `SELECT ` + statisticsFields + `
 	WHERE n.subscription_name = ?6 AND n.config_id = ?7
 	GROUP BY n.subscription_name, n.config_id`
 
-const activeStatistics = `SELECT ` + statisticsFields + subscriptionNodesJoin + ` AND n.active = 1` + statisticsJoins + `
+const activeStatistics = `SELECT ` + statisticsFields + subscriptionNodesJoin + ` AND n.active = 1 AND n.parser_supported = 1` + statisticsJoins + `
 	WHERE sub.name = ?6
 	GROUP BY n.subscription_name, n.config_id
 	ORDER BY n.config_id`

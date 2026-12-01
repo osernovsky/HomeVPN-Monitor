@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
-	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testxray"
 )
 
 func TestCaptureNumericContract(t *testing.T) {
@@ -41,7 +41,7 @@ func TestCaptureNumericContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { writer.Close() })
-	if _, err := writer.RefreshSubscription(t.Context(), "fixture", server.URL+"/private-source-secret", subscription.NewImporterWithRoots(roots)); err != nil {
+	if _, err := writer.RefreshSubscription(t.Context(), "fixture", server.URL+"/private-source-secret", testxray.Importer(roots)); err != nil {
 		t.Fatal(err)
 	}
 	nodes, err := writer.ActiveNodes(t.Context(), "fixture")

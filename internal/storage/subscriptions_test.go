@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testxray"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
@@ -52,7 +53,7 @@ func testImporter(t *testing.T, handler http.HandlerFunc) (string, *subscription
 	t.Cleanup(server.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	return server.URL, subscription.NewImporterWithRoots(roots)
+	return server.URL, testxray.Importer(roots)
 }
 
 func fixtureStore(t *testing.T) (string, *Store, string) {
@@ -109,13 +110,14 @@ func TestSubscriptionIdentityAndHistorySurviveRefreshAndRestart(t *testing.T) {
 	})
 	dir := filepath.Join(t.TempDir(), "private-state")
 	store := openStore(t, dir)
-	refresh(t, store, subscriptionName, endpoint+"/first?token=synthetic-source", importer, subscription.ChangeCounts{New: 3})
-	refresh(t, store, "other-subscription", endpoint+"/first", importer, subscription.ChangeCounts{New: 3})
+	refresh(t, store, subscriptionName, endpoint+"/first?token=synthetic-source", importer, subscription.ChangeCounts{New: 2})
+	refresh(t, store, "other-subscription", endpoint+"/first", importer, subscription.ChangeCounts{New: 2})
 	id, otherID := fixtureID(t, nodeA), fixtureID(t, nodeB)
-	if node := activeNode(t, store, fixtureID(t, nodeUnsupported), 3); node.Supported || !node.Active {
-		t.Fatal("parser support and membership should be independent")
+	var rejected int
+	if err := store.db.QueryRow(`SELECT count(*) FROM nodes WHERE config_id = ?`, fixtureID(t, nodeUnsupported)).Scan(&rejected); err != nil || rejected != 0 {
+		t.Fatal("an incompatible configuration was stored")
 	}
-	if node := activeNode(t, store, otherID, 3); !node.Supported || node.Transport != "grpc" || node.Security != "tls" {
+	if node := activeNode(t, store, otherID, 2); !node.Supported || node.Transport != "grpc" || node.Security != "tls" {
 		t.Fatal("known transport, security or parser support was not stored")
 	}
 	now := fixtureTime()
@@ -128,15 +130,15 @@ func TestSubscriptionIdentityAndHistorySurviveRefreshAndRestart(t *testing.T) {
 	if other, err := store.Statistics(t.Context(), "other-subscription", id, testTarget, now); err != nil || other.Total != 0 || other.Last != nil {
 		t.Fatal("equal VLESS IDs in separate subscriptions shared statistics")
 	}
-	refresh(t, store, subscriptionName, endpoint+"/rename", importer, subscription.ChangeCounts{Existing: 3})
-	node := activeNode(t, store, id, 3)
+	refresh(t, store, subscriptionName, endpoint+"/rename", importer, subscription.ChangeCounts{Existing: 2})
+	node := activeNode(t, store, id, 2)
 	if node.Name != "Renamed" || node.URI != renamed || node.ID != fixtureID(t, renamed) {
 		t.Fatal("renaming and reordering did not update the same node")
 	}
-	refresh(t, store, subscriptionName, endpoint+"/disappear", importer, subscription.ChangeCounts{Existing: 2, Disappeared: 1})
-	activeNode(t, store, otherID, 2)
+	refresh(t, store, subscriptionName, endpoint+"/disappear", importer, subscription.ChangeCounts{Existing: 1, Disappeared: 1})
+	activeNode(t, store, otherID, 1)
 	before, err := store.loadSubscription(t.Context(), subscriptionName, false)
-	if err != nil || len(before.snapshot.Nodes) != 3 || before.source != endpoint+"/disappear" {
+	if err != nil || len(before.snapshot.Nodes) != 2 || before.source != endpoint+"/disappear" {
 		t.Fatal("disappearance did not retain the complete private snapshot")
 	}
 	for _, failure := range []struct {
@@ -154,19 +156,19 @@ func TestSubscriptionIdentityAndHistorySurviveRefreshAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	store = openStore(t, dir)
-	refresh(t, store, subscriptionName, "", importer, subscription.ChangeCounts{Existing: 2})
-	activeNode(t, store, otherID, 2)
+	refresh(t, store, subscriptionName, "", importer, subscription.ChangeCounts{Existing: 1})
+	activeNode(t, store, otherID, 1)
 	if got := statistics(t, store, id, testTarget, now); !reflect.DeepEqual(got, initial) {
 		t.Fatal("the hidden node lost its history after restart")
 	}
-	refresh(t, store, subscriptionName, endpoint+"/return", importer, subscription.ChangeCounts{Existing: 2, Returned: 1})
-	activeNode(t, store, id, 3)
+	refresh(t, store, subscriptionName, endpoint+"/return", importer, subscription.ChangeCounts{Existing: 1, Returned: 1})
+	activeNode(t, store, id, 2)
 	if got := statistics(t, store, id, testTarget, now); !reflect.DeepEqual(got, initial) {
 		t.Fatal("the returned node did not regain its history")
 	}
-	refresh(t, store, subscriptionName, endpoint+"/changed", importer, subscription.ChangeCounts{New: 1, Existing: 2, Disappeared: 1})
+	refresh(t, store, subscriptionName, endpoint+"/changed", importer, subscription.ChangeCounts{New: 1, Existing: 1, Disappeared: 1})
 	newID := fixtureID(t, changed)
-	if newID == id || activeNode(t, store, newID, 3).Security != "none" || statistics(t, store, newID, testTarget, now).Total != 0 {
+	if newID == id || activeNode(t, store, newID, 2).Security != "none" || statistics(t, store, newID, testTarget, now).Total != 0 {
 		t.Fatal("an essential security change reused a previous identity or its history")
 	}
 	if got := statistics(t, store, id, testTarget, now); !reflect.DeepEqual(got, initial) {

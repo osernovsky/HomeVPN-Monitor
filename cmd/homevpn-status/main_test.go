@@ -14,7 +14,7 @@ import (
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/status"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
-	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testxray"
 )
 
 func TestStatusCLIUsesExistingDatabase(t *testing.T) {
@@ -30,7 +30,7 @@ func TestStatusCLIUsesExistingDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { writer.Close() })
-	if _, err := writer.RefreshSubscription(t.Context(), "default", server.URL+"/private-fixture", subscription.NewImporterWithRoots(roots)); err != nil {
+	if _, err := writer.RefreshSubscription(t.Context(), "default", server.URL+"/private-fixture", testxray.Importer(roots)); err != nil {
 		t.Fatal(err)
 	}
 	server.Close() // The CLI has only local SQLite data available from the fixture.

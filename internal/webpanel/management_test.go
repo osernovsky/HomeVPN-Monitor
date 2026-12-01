@@ -1,6 +1,7 @@
 package webpanel
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
@@ -13,9 +14,11 @@ import (
 	"time"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/monitorconfig"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/status"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testxray"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
@@ -26,6 +29,7 @@ const (
 	fixtureA2     = "vless://00000000-0000-4000-8000-000000000022@a.example.invalid:443?type=ws&security=tls#Renamed"
 	fixtureB      = "vless://00000000-0000-4000-8000-000000000023@b.example.invalid:443?type=kcp&security=tls#B"
 	fixtureC      = "vless://00000000-0000-4000-8000-000000000024@c.example.invalid:443?type=grpc&security=tls#C"
+	fixtureD      = "vless://00000000-0000-4000-8000-000000000025@d.example.invalid:443?type=ws&security=none#D"
 )
 
 func testManagement(t *testing.T, dir, target string, upstream http.HandlerFunc) (*handler, *storage.Store, string) {
@@ -34,7 +38,7 @@ func testManagement(t *testing.T, dir, target string, upstream http.HandlerFunc)
 	t.Cleanup(server.Close)
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	importer := subscription.NewImporterWithRoots(roots)
+	importer := testxray.Importer(roots)
 	writer, err := storage.Open(t.Context(), dir)
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +80,7 @@ func adminPost(h http.Handler, path, token string, value any) *httptest.Response
 }
 
 func TestManagementHTTPRejectsCrossOriginAndMalformedBodies(t *testing.T) {
-	h := NewHandler(filepath.Join(t.TempDir(), "missing"), status.Settings{Subscription: managementSub})
+	h := NewHandler(filepath.Join(t.TempDir(), "missing"), status.Settings{Subscription: managementSub}, "")
 	token := readSettings(t, h).CSRFToken
 	for _, spec := range []struct {
 		host, origin, csrf, media, body string
@@ -139,7 +143,9 @@ func TestWebImportPreservesHistorySourceAndOriginalURI(t *testing.T) {
 	h, cli, base := testManagement(t, dir, target, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/initial":
-			fmt.Fprintln(w, fixtureA+"\n"+fixtureB)
+			fmt.Fprintln(w, fixtureA+"\n"+fixtureB+"\n"+fixtureD+"\n"+fixtureA2+"\nss://synthetic@foreign.example.invalid:443")
+		case "/unsupported":
+			fmt.Fprintln(w, fixtureD)
 		case "/slow":
 			close(loading)
 			select {
@@ -155,6 +161,12 @@ func TestWebImportPreservesHistorySourceAndOriginalURI(t *testing.T) {
 			fmt.Fprintln(w, fixtureA+"\nvless://invalid")
 		}
 	})
+	h.manage.importer = h.manage.importer.WithCompatibility(testxray.Engine{Check: func(_ context.Context, out vless.Outbound) probe.Code {
+		if out.StreamSettings["security"] == "none" {
+			return probe.XrayConfig
+		}
+		return probe.OK
+	}}.Resolve)
 	token := readSettings(t, h).CSRFToken
 	refresh := func(source string) *httptest.ResponseRecorder {
 		args := map[string]string{}
@@ -163,12 +175,20 @@ func TestWebImportPreservesHistorySourceAndOriginalURI(t *testing.T) {
 		}
 		return adminPost(h, "/api/settings/subscription", token, args)
 	}
-	if counts := typedResponse[storage.ImportCounts](t, refresh("/initial?key=synthetic-source"), 200); counts.Total != 2 || counts.New != 2 || counts.Unsupported != 1 {
+	if counts := typedResponse[storage.ImportCounts](t, refresh("/initial?key=synthetic-source"), 200); counts.Total != 5 || counts.New != 1 || counts.Accepted != 1 ||
+		counts.Incompatible != 2 || counts.ParserRejected != 1 || counts.XrayRejected != 1 || counts.Foreign != 1 || counts.Duplicates != 1 || !counts.Committed {
 		t.Fatal("initial web import lost its diagnostic counts")
 	}
 	view := readSettings(t, h)
 	if view.Subscription.LastSuccessful == nil || !view.Subscription.HasSource {
 		t.Fatal("an imported source and timestamp were not persisted")
+	}
+	if failure := typedResponse[diagnostic](t, refresh("/unsupported"), 422); failure.Category != string(subscription.ErrNoUsable) {
+		t.Fatal("an all-rejected update succeeded or misreported the result")
+	}
+	if current := readSettings(t, h); !current.Subscription.LastSuccessful.Equal(*view.Subscription.LastSuccessful) ||
+		current.Subscription.LastOperation.Counts.Committed || current.Subscription.LastOperation.Counts.Accepted != 0 || current.Subscription.LastOperation.Counts.XrayRejected != 1 {
+		t.Fatal("an unsuccessful update replaced the success timestamp or claimed to store new nodes")
 	}
 	now, latency := time.Now(), 112*time.Millisecond
 	id, unsupported := nodeID(t, fixtureA), nodeID(t, fixtureB)
@@ -179,8 +199,11 @@ func TestWebImportPreservesHistorySourceAndOriginalURI(t *testing.T) {
 	copyNode := func(id string) *httptest.ResponseRecorder {
 		return adminPost(h, "/api/nodes/copy", token, map[string]string{"id": id})
 	}
-	if got := typedResponse[map[string]string](t, copyNode(unsupported), 200)["uri"]; got != fixtureB {
-		t.Fatal("the unsupported but present URI was changed or omitted")
+	if got := copyNode(unsupported); got.Code != 404 {
+		t.Fatal("copy exposed an incompatible node")
+	}
+	if got := copyNode(nodeID(t, fixtureD)); got.Code != 404 {
+		t.Fatal("copy exposed a link rejected by Xray")
 	}
 	other := newHandler(h.manage.dir, status.Settings{Subscription: "unrelated-fixture"}, h.manage.importer)
 	otherToken := readSettings(t, other).CSRFToken
@@ -189,7 +212,7 @@ func TestWebImportPreservesHistorySourceAndOriginalURI(t *testing.T) {
 	}
 	for _, endpoint := range []string{"/", "/api/settings", "/api/snapshot"} {
 		body := request(h, http.MethodGet, endpoint).Body.String()
-		if strings.Contains(body, "vless://") || strings.Contains(body, "synthetic-source") || strings.Contains(body, "a.example.invalid") {
+		if strings.Contains(body, "vless://") || strings.Contains(body, "synthetic-source") || strings.Contains(body, "a.example.invalid") || strings.Contains(body, unsupported) {
 			t.Fatal("list, settings or markup carried a stored secret")
 		}
 	}
@@ -231,7 +254,7 @@ func TestWebImportPreservesHistorySourceAndOriginalURI(t *testing.T) {
 		failed.Subscription.LastOperation.Category != string(subscription.ErrInvalid) {
 		t.Fatal("failed replacement lost the previous timestamp or latest result")
 	}
-	if counts := typedResponse[storage.ImportCounts](t, refresh(""), 200); counts.Existing != 2 {
+	if counts := typedResponse[storage.ImportCounts](t, refresh(""), 200); counts.Existing != 1 {
 		t.Fatal("failed replacement removed the saved source")
 	}
 	if counts := typedResponse[storage.ImportCounts](t, refresh("/return"), 200); counts.Returned != 1 {

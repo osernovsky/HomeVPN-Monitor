@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/monitorconfig"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/status"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
@@ -43,8 +44,9 @@ type handler struct {
 	manage  *management
 }
 
-func NewHandler(stateDir string, settings status.Settings) http.Handler {
-	return newHandler(stateDir, settings, subscription.NewImporter())
+func NewHandler(stateDir string, settings status.Settings, xray string) http.Handler {
+	importer := subscription.NewImporter().WithCompatibility(monitorconfig.XrayResolver(stateDir, xray))
+	return newHandler(stateDir, settings, importer)
 }
 
 func newHandler(stateDir string, settings status.Settings, importer *subscription.Importer) *handler {

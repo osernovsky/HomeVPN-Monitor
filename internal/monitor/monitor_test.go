@@ -246,10 +246,10 @@ func TestOutcomesAndMassFailureRecheck(t *testing.T) {
 				return probe.Result{Code: recheck}
 			}
 			s, errCode := m.cycle(t.Context())
-			if errCode != "" || controls != 2 || !s.Rechecked || s.ControlRecheck != recheck || s.Checked != 4 || s.Success != 1 || s.Unsupported != 2 || s.Stored != 7 || s.Skipped != 0 {
+			if errCode != "" || controls != 2 || !s.Rechecked || s.ControlRecheck != recheck || s.Checked != 4 || s.Success != 1 || s.Unsupported != 1 || s.Stored != 6 || s.Skipped != 1 {
 				t.Fatalf("wrong summary: %+v, %q", s, errCode)
 			}
-			if store.recordings["0"].ErrorCategory != storage.CategoryUnsupported || store.recordings["1"].ErrorCategory != storage.CategoryXrayConfig ||
+			if _, recorded := store.recordings["0"]; recorded || store.recordings["1"].ErrorCategory != storage.CategoryXrayConfig ||
 				store.recordings["3"].Outcome != storage.Failure || store.recordings["6"].Outcome != storage.Infrastructure {
 				t.Fatal("configuration errors, confirmed HTTP failures and engine errors must remain distinct")
 			}
@@ -274,6 +274,23 @@ func TestMissingXraySkipsNodes(t *testing.T) {
 	summary, code := m.cycle(t.Context())
 	if code != "" || summary.Status != "skipped" || summary.Skipped != 2 || summary.Categories["xray_missing"] != 1 || len(store.recordings) != 0 {
 		t.Fatalf("missing core should skip the cycle: %+v, %q", summary, code)
+	}
+}
+
+func TestLocalValidationTimeoutIsInfrastructure(t *testing.T) {
+	store := &fakeStore{nodes: fixtureNodes(1)}
+	m := newFixtureMonitor(t, fixtureSettings(), store, fakeEngine{
+		validate: func(context.Context, vless.Outbound) probe.Code { return probe.Timeout },
+		run: func(context.Context, vless.Outbound, *url.URL, bool) probe.Result {
+			t.Error("an unvalidated node reached the HTTPS probe")
+			return probe.Result{}
+		},
+	})
+	summary, code := m.cycle(t.Context())
+	check := store.recordings["0"]
+	if code != "" || summary.Checked != 0 || summary.Failure != 0 || summary.Infrastructure != 1 ||
+		check.Outcome != storage.Infrastructure || check.ErrorCategory != storage.CategoryXrayValidate {
+		t.Fatalf("local timeout changed the node's availability: %+v, %q", summary, code)
 	}
 }
 

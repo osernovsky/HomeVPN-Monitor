@@ -129,11 +129,19 @@
       <p class="dialog-message" id="import-result" role="status">—</p>
       <dl class="import-counts" id="import-counts" hidden>
         <div><dt>Получено</dt><dd data-count="total">—</dd></div>
+        <div><dt>Пригодны</dt><dd data-count="accepted" data-report-detail>—</dd></div>
+        <div><dt>Несовместимы</dt><dd data-count="incompatible" data-report-detail>—</dd></div>
+        <div><dt>Отказ парсера</dt><dd data-count="parser_rejected" data-report-detail>—</dd></div>
+        <div><dt>Отказ Xray</dt><dd data-count="xray_rejected" data-report-detail>—</dd></div>
+        <div><dt>Другие протоколы</dt><dd data-count="foreign" data-report-detail>—</dd></div>
+        <div><dt>Дубликаты</dt><dd data-count="duplicates" data-report-detail>—</dd></div>
+        <div><dt>Некорректные</dt><dd data-count="invalid" data-report-detail>—</dd></div>
         <div><dt>Новых</dt><dd data-count="new">—</dd></div>
         <div><dt>Существующих</dt><dd data-count="existing">—</dd></div>
         <div><dt>Исчезнувших</dt><dd data-count="disappeared">—</dd></div>
         <div><dt>Вернувшихся</dt><dd data-count="returned">—</dd></div>
-        <div><dt>Неподдерж.</dt><dd data-count="unsupported">—</dd></div>
+        <div hidden><dt>Исключены из состава</dt><dd data-count="excluded" data-report-detail>—</dd></div>
+        <div hidden><dt>Не сохранены</dt><dd data-count="uncommitted" data-report-detail>—</dd></div>
       </dl>
     </section>
     <form id="monitor-form" autocomplete="off" novalidate>

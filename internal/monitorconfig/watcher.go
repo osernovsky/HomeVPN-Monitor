@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -22,6 +23,7 @@ type Confirmation struct {
 	Revision     string   `json:"revision"`
 	Settings     Settings `json:"settings"`
 	ReloadError  Error    `json:"reload_error,omitempty"`
+	XrayPath     string   `json:"xray_path,omitempty"`
 }
 
 type Watcher struct {
@@ -31,6 +33,7 @@ type Watcher struct {
 	done     chan struct{}
 	mu       sync.RWMutex
 	current  Confirmation
+	xrayPath string
 }
 
 // StartWatcher takes an exclusive lease before removing a stale socket.
@@ -82,6 +85,12 @@ func (w *Watcher) Close() {
 
 func (w *Watcher) Load() (Document, error) { return Load(w.dir) }
 
+func (w *Watcher) SetXrayPath(path string) {
+	w.mu.Lock()
+	w.xrayPath = path
+	w.mu.Unlock()
+}
+
 func (w *Watcher) Confirm(current Confirmation) {
 	w.mu.Lock()
 	w.current = current
@@ -98,6 +107,7 @@ func (w *Watcher) serve() {
 		_ = conn.SetWriteDeadline(time.Now().Add(socketLimit))
 		w.mu.RLock()
 		current := w.current
+		current.XrayPath = w.xrayPath
 		w.mu.RUnlock()
 		_ = encode(conn, current)
 		conn.Close()
@@ -107,17 +117,34 @@ func (w *Watcher) serve() {
 // Live requires a reply from a listening process for this subscription. A
 // leftover socket or a saved configuration alone cannot confirm application.
 func Live(ctx context.Context, dir, subscription string) (Confirmation, error) {
-	if privateDirectory(dir) != nil {
+	reply, err := readConfirmation(ctx, dir)
+	if err != nil || reply.Subscription != subscription ||
+		(reply.Revision != "" && !ValidRevision(reply.Revision)) || reply.Settings.Interval <= 0 ||
+		reply.Settings.Parallelism <= 0 || reply.Settings.Timeout <= 0 ||
+		Origin(reply.Settings.ControlURL) == "" || Origin(reply.Settings.VPNURL) == "" {
 		return Confirmation{}, ErrWatcher
+	}
+	return reply, nil
+}
+
+func readConfirmation(ctx context.Context, dir string) (Confirmation, error) {
+	if err := privateDirectory(dir); err != nil {
+		return Confirmation{}, err
 	}
 	path := filepath.Join(dir, socketName)
 	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Confirmation{}, ErrMissing
+	}
 	if err != nil || info.Mode() != os.ModeSocket|0o600 || !owned(info) {
 		return Confirmation{}, ErrWatcher
 	}
 	ctx, cancel := context.WithTimeout(ctx, socketLimit)
 	defer cancel()
 	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", path)
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, os.ErrNotExist) {
+		return Confirmation{}, ErrMissing
+	}
 	if err != nil {
 		return Confirmation{}, ErrWatcher
 	}
@@ -125,10 +152,7 @@ func Live(ctx context.Context, dir, subscription string) (Confirmation, error) {
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetDeadline(deadline)
 	var reply Confirmation
-	if !decode(conn, &reply) || reply.Subscription != subscription ||
-		(reply.Revision != "" && !ValidRevision(reply.Revision)) || reply.Settings.Interval <= 0 ||
-		reply.Settings.Parallelism <= 0 || reply.Settings.Timeout <= 0 ||
-		Origin(reply.Settings.ControlURL) == "" || Origin(reply.Settings.VPNURL) == "" {
+	if !decode(conn, &reply) {
 		return Confirmation{}, ErrWatcher
 	}
 	return reply, nil

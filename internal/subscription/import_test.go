@@ -15,12 +15,34 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
 func trustedImporter(server *httptest.Server, timeout time.Duration, limit int64) *Importer {
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	return newImporter(roots, timeout, limit)
+	return newImporter(roots, timeout, limit).WithCompatibility(compatibilityFixture{}.resolve)
+}
+
+type compatibilityFixture struct {
+	health probe.Code
+	check  func(context.Context, vless.Outbound) probe.Code
+	verify func(context.Context) error
+}
+
+func (e compatibilityFixture) Health(context.Context) probe.Code { return e.health }
+
+func (e compatibilityFixture) Validate(ctx context.Context, out vless.Outbound) probe.Code {
+	if e.check != nil {
+		return e.check(ctx, out)
+	}
+	return probe.OK
+}
+
+func (e compatibilityFixture) resolve(context.Context) (Compatibility, error) {
+	return Compatibility{Engine: e, Verify: e.verify}, nil
 }
 
 func TestRefreshReconcilesWithoutMutatingPrevious(t *testing.T) {
