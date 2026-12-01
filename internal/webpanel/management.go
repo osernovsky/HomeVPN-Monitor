@@ -229,6 +229,7 @@ type settingsRequest struct {
 
 func (in settingsRequest) valid() bool {
 	return in.Revision != nil && (*in.Revision == "" || monitorconfig.ValidRevision(*in.Revision)) &&
+		len(in.ControlURL) <= monitorconfig.MaxURLBytes && len(in.VPNURL) <= monitorconfig.MaxURLBytes &&
 		in.IntervalMinutes >= monitorconfig.MinInterval.Minutes() && in.IntervalMinutes <= monitorconfig.MaxInterval.Minutes() &&
 		in.TimeoutSeconds >= monitorconfig.MinTimeout.Seconds() && in.TimeoutSeconds <= monitorconfig.MaxTimeout.Seconds() &&
 		in.Parallelism >= 1 && in.Parallelism <= monitorconfig.MaxParallelism

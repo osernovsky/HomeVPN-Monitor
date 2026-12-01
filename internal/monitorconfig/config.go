@@ -17,19 +17,24 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
 )
 
 const (
-	Version         = 1
-	MinInterval     = time.Minute
-	MaxInterval     = time.Hour
-	MaxParallelism  = 16
-	MinTimeout      = time.Second
-	MaxTimeout      = 120 * time.Second
-	MaxURLBytes     = 2048
-	fileName        = "monitor-settings.json"
-	maxDocumentSize = 16 << 10
+	Version        = 1
+	MinInterval    = time.Minute
+	MaxInterval    = time.Hour
+	MaxParallelism = 16
+	MinTimeout     = time.Second
+	MaxTimeout     = 120 * time.Second
+	MaxURLBytes    = 2048
+	fileName       = "monitor-settings.json"
+	// A target seeded from a CLI file may be longer than a web input. URL
+	// escaping can expand its bytes threefold. Leave room for both targets
+	// and JSON escaping so an unchanged legacy target can be kept.
+	maxStoredURLBytes = 3 * privateinput.MaxSize
+	maxDocumentSize   = 1 << 20
 )
 
 type Error string
@@ -79,13 +84,13 @@ func normalize(settings Settings) (Settings, error) {
 }
 
 func normalizeTarget(raw string) (string, error) {
-	if len(raw) > MaxURLBytes || strings.IndexFunc(raw, func(r rune) bool {
+	if len(raw) > maxStoredURLBytes || strings.IndexFunc(raw, func(r rune) bool {
 		return unicode.IsSpace(r) || unicode.IsControl(r)
 	}) >= 0 {
 		return "", ErrInvalid
 	}
 	value, err := storage.NormalizeTarget(raw)
-	if err != nil || len(value) > MaxURLBytes {
+	if err != nil || len(value) > maxStoredURLBytes {
 		return "", ErrInvalid
 	}
 	return value, nil
@@ -175,7 +180,7 @@ func replace(dir string, doc Document) error {
 	}
 	defer os.Remove(file.Name())
 	defer file.Close()
-	if err := json.NewEncoder(file).Encode(doc); err != nil || file.Sync() != nil || file.Close() != nil {
+	if err := encode(file, doc); err != nil || file.Sync() != nil || file.Close() != nil {
 		return ErrIO
 	}
 	if err := os.Rename(file.Name(), filepath.Join(dir, fileName)); err != nil {
@@ -185,6 +190,12 @@ func replace(dir string, doc Document) error {
 	// durability without reporting a committed revision as a failed save.
 	_ = parent.Sync()
 	return nil
+}
+
+func encode(writer io.Writer, value any) error {
+	encoder := json.NewEncoder(writer)
+	encoder.SetEscapeHTML(false)
+	return encoder.Encode(value)
 }
 
 func decode(reader io.Reader, value any) bool {

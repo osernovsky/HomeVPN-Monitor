@@ -2,7 +2,6 @@ package monitorconfig
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net"
 	"os"
@@ -100,7 +99,7 @@ func (w *Watcher) serve() {
 		w.mu.RLock()
 		current := w.current
 		w.mu.RUnlock()
-		_ = json.NewEncoder(conn).Encode(current)
+		_ = encode(conn, current)
 		conn.Close()
 	}
 }

@@ -3,6 +3,7 @@ package monitorconfig
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -116,6 +117,30 @@ func TestCorruptVersionsAndSymlinksAreRejected(t *testing.T) {
 	}
 	if _, err := Load(dir); err != ErrPermissions {
 		t.Fatal("the reader followed a symbolic link")
+	}
+}
+
+func TestLongBootstrapTargetsCanBeConfirmedAndSaved(t *testing.T) {
+	dir := shortState(t)
+	w, err := StartWatcher(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	s := demoSettings()
+	s.ControlURL = "https://control.example.invalid/?initial=1" + strings.Repeat("&x=1", 15000)
+	s.VPNURL = "https://vpn.example.invalid/?initial=1" + strings.Repeat("&y=2", 15000)
+	w.Confirm(Confirmation{Subscription: "demo", Settings: s})
+	if got, err := Live(t.Context(), dir, "demo"); err != nil || got.Settings != s {
+		t.Fatal("a target accepted at startup did not fit in the local acknowledgement")
+	}
+	s.Parallelism++
+	doc, err := Save(dir, "", s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded, err := Load(dir); err != nil || loaded != doc || loaded.Settings != s {
+		t.Fatal("editing parallelism changed or lost an existing full target")
 	}
 }
 
