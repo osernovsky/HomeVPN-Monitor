@@ -64,6 +64,7 @@ func parse(body []byte) ([]Node, Report, error) {
 		} else {
 			count.Unsupported++
 			report.Unsupported++
+			report.ParserRejected++
 		}
 		classes[key] = count
 	}
@@ -77,6 +78,7 @@ func parse(body []byte) ([]Node, Report, error) {
 		}
 		return a.Security < b.Security
 	})
+	report.Uncommitted = report.Supported
 	if report.Invalid != 0 {
 		return nil, report, ErrInvalid
 	}

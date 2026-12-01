@@ -11,12 +11,23 @@ import (
 )
 
 type ImportCounts struct {
-	Total       int `json:"total"`
-	New         int `json:"new"`
-	Existing    int `json:"existing"`
-	Disappeared int `json:"disappeared"`
-	Returned    int `json:"returned"`
-	Unsupported int `json:"unsupported"`
+	ReportVersion  int  `json:"report_version,omitempty"`
+	Total          int  `json:"total"`
+	New            int  `json:"new"`
+	Existing       int  `json:"existing"`
+	Disappeared    int  `json:"disappeared"`
+	Returned       int  `json:"returned"`
+	Unsupported    int  `json:"unsupported"`
+	Accepted       int  `json:"accepted"`
+	Incompatible   int  `json:"incompatible"`
+	ParserRejected int  `json:"parser_rejected"`
+	XrayRejected   int  `json:"xray_rejected"`
+	Foreign        int  `json:"foreign"`
+	Duplicates     int  `json:"duplicates"`
+	Invalid        int  `json:"invalid"`
+	Uncommitted    int  `json:"uncommitted"`
+	Excluded       int  `json:"excluded"`
+	Committed      bool `json:"committed"`
 }
 
 type ImportOperation struct {
@@ -34,9 +45,14 @@ type SubscriptionInfo struct {
 
 func SummarizeImport(report subscription.Report) ImportCounts {
 	return ImportCounts{
-		Total: report.Rows, New: report.Changes.New, Existing: report.Changes.Existing,
+		ReportVersion: 2,
+		Total:         report.Rows, New: report.Changes.New, Existing: report.Changes.Existing,
 		Disappeared: report.Changes.Disappeared, Returned: report.Changes.Returned,
 		Unsupported: report.Unsupported + report.Foreign,
+		Accepted:    report.Accepted, Incompatible: report.Unsupported,
+		ParserRejected: report.ParserRejected, XrayRejected: report.XrayRejected,
+		Foreign: report.Foreign, Duplicates: report.Duplicates, Invalid: report.Invalid,
+		Uncommitted: report.Uncommitted, Excluded: report.Changes.Excluded, Committed: report.Committed,
 	}
 }
 
@@ -62,7 +78,9 @@ func storedImportCategory(value string) string {
 	switch subscription.Error(value) {
 	case subscription.ErrURL, subscription.ErrTimeout, subscription.ErrCancelled, subscription.ErrTLS,
 		subscription.ErrNetwork, subscription.ErrRedirect, subscription.ErrHTTP, subscription.ErrTooLarge,
-		subscription.ErrFormat, subscription.ErrEmpty, subscription.ErrInvalid, subscription.ErrNoUsable:
+		subscription.ErrFormat, subscription.ErrEmpty, subscription.ErrInvalid, subscription.ErrNoUsable,
+		subscription.ErrXrayRequired, subscription.ErrXrayMissing, subscription.ErrXrayHealth, subscription.ErrXrayStart,
+		subscription.ErrXrayTemporary, subscription.ErrXrayAmbiguous, subscription.ErrXrayTimeout, subscription.ErrXrayChanged:
 		return value
 	}
 	switch Error(value) {
@@ -136,7 +154,7 @@ func (r *Reader) SubscriptionInfo(ctx context.Context, name string) (Subscriptio
 }
 
 // ActiveURI retrieves one original URI without loading a subscription or a
-// list of its other secrets. Parser support is deliberately irrelevant here.
+// list of its other secrets. Known legacy parser exclusions are inaccessible.
 func (r *Reader) ActiveURI(ctx context.Context, name, id string) (string, error) {
 	if !validSubscriptionName(name) || id == "" || len(id) > 128 {
 		return "", ErrInvalid
@@ -145,6 +163,7 @@ func (r *Reader) ActiveURI(ctx context.Context, name, id string) (string, error)
 	defer cancel()
 	var uri string
 	err := r.db.QueryRowContext(ctx, `SELECT uri FROM nodes
-		WHERE subscription_name = ? AND config_id = ? AND active = 1 AND lower(substr(uri, 1, 8)) = 'vless://'`, name, id).Scan(&uri)
+		WHERE subscription_name = ? AND config_id = ? AND active = 1 AND parser_supported = 1
+		AND lower(substr(uri, 1, 8)) = 'vless://'`, name, id).Scan(&uri)
 	return uri, readerError(err)
 }

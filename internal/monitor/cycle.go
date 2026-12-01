@@ -93,12 +93,11 @@ func (m *Monitor) prepare(ctx context.Context, nodes []subscription.Node, summar
 		if ctx.Err() != nil {
 			break
 		}
-		var outbound vless.Outbound
-		var parseErr error
-		if node.Supported {
-			outbound, parseErr = vless.Parse(node.URI)
+		if !node.Supported {
+			continue
 		}
-		if !node.Supported || parseErr != nil {
+		outbound, parseErr := vless.Parse(node.URI)
+		if parseErr != nil {
 			if err := m.record(ctx, summary, node.ID, storage.Check{
 				CheckedAt: m.now(), Outcome: storage.Unsupported, ErrorCategory: storage.CategoryUnsupported,
 			}); err != "" {
@@ -117,7 +116,8 @@ func (m *Monitor) prepare(ctx context.Context, nodes []subscription.Node, summar
 			queue = append(queue, queuedNode{id: node.ID, outbound: outbound, budget: remaining})
 			continue
 		}
-		if code == probe.OK {
+		// A local test that uses up the budget has not attempted HTTPS.
+		if code == probe.OK || code == probe.Timeout {
 			code = probe.XrayValidation
 		}
 		if err := m.record(ctx, summary, node.ID, toCheck(m.now(), probe.Result{Code: code})); err != "" {

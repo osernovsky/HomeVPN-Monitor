@@ -28,7 +28,15 @@ const messages = Object.freeze({
   response_too_large: "Размер подписки превышает допустимый.",
   invalid_format: "Формат подписки не распознан.",
   invalid_entries: "В подписке есть некорректные записи.",
-  no_usable_vless: "В подписке нет поддерживаемых записей VLESS.",
+  no_usable_vless: "В подписке нет пригодных для мониторинга конфигураций VLESS.",
+  xray_path_required: "Укажите ядро Xray для проверки совместимости.",
+  xray_missing: "Ядро Xray недоступно.",
+  xray_health: "Контрольная проверка ядра Xray не прошла.",
+  xray_start: "Не удалось запустить Xray для проверки.",
+  xray_temporary_files: "Не удалось подготовить или убрать временные файлы Xray.",
+  xray_validation: "Совместимость не подтверждена. Состав подписки сохранён.",
+  xray_validation_timeout: "Истекло время проверки совместимости Xray.",
+  xray_changed: "Ядро Xray изменилось или не совпадает с планировщиком.",
   forbidden_request: "Запрос отклонён. Обновите страницу и повторите действие.",
 });
 
@@ -41,7 +49,7 @@ function show(element, text, tone) {
   for (const style of ["success", "failure", "warning"]) element.classList.toggle(`text-${style}`, tone === style);
 }
 
-const operationTimeout = 30_000;
+const operationTimeout = 70_000;
 let reading;
 async function request(path, body, token, timeout = 7000) {
   const controller = new AbortController();
@@ -213,7 +221,13 @@ export function initializeSettings(refreshSnapshot) {
     }
     show(importResult, text, tone);
     counts.hidden = !latest?.counts || importing || !!view?.importing;
-    for (const field of countFields) field.textContent = numberText(latest?.counts?.[field.dataset.count]);
+    const report = latest?.counts;
+    for (const field of countFields) {
+      const key = field.dataset.count;
+      const value = !field.hasAttribute("data-report-detail") || report?.report_version === 2 ? report?.[key] : undefined;
+      field.textContent = numberText(value);
+      if (key === "excluded" || key === "uncommitted") field.parentElement.hidden = !(value > 0);
+    }
   }
 
   function fillMonitoring(current) {

@@ -26,6 +26,7 @@ const usage = `Usage: homevpn-web -state-dir DIR [options]
 
   -state-dir DIR          Existing private SQLite state directory.
   -subscription NAME     Subscription name (default: default).
+  -xray PATH             Shared Xray path when there is no live watcher (also HOMEVPN_XRAY).
   -vpn-url HTTPS_URL     Fallback VPN target (default: https://youtube.com/).
   -vpn-url-file FILE     Private file with the complete VPN target, including any query.
   -interval DURATION     Fallback display interval (default: 5m).
@@ -47,6 +48,7 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	flags.SetOutput(io.Discard)
 	stateDir := flags.String("state-dir", "", "")
 	name := flags.String("subscription", "default", "")
+	xray := flags.String("xray", "", "")
 	vpn := flags.String("vpn-url", "", "")
 	vpnFile := flags.String("vpn-url-file", "", "")
 	interval := flags.Duration("interval", monitor.DefaultInterval, "")
@@ -78,13 +80,14 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	server := &http.Server{
 		Handler: webpanel.NewHandler(*stateDir, status.Settings{
 			Subscription: *name, Target: target, Interval: *interval, StaleAfter: *staleAfter,
-		}),
+		}, *xray),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      28 * time.Second,
+		WriteTimeout:      65 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 		ErrorLog:          log.New(io.Discard, "", 0),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	if encoder.Encode(map[string]string{"status": "listening", "address": "http://" + listener.Addr().String() + "/"}) != nil {
 		return 1

@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/monitor"
@@ -23,7 +25,7 @@ const usage = `Usage: homevpn-watch -state-dir DIR [options]
 
   -state-dir DIR          Private state directory used by homevpn-import.
   -subscription NAME      Subscription name (default: default).
-  -xray PATH              Xray executable (default: xray).
+  -xray PATH              Xray executable (default: HOMEVPN_XRAY, then xray).
   -interval DURATION      Time between scheduled starts (default: 5m).
   -parallel NUMBER        Maximum concurrent VPN checks (default: 3).
   -timeout DURATION       Time budget for a node and for each control request (default: 10s).
@@ -48,7 +50,7 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	flags := flag.NewFlagSet("homevpn-watch", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	state := flags.String("state-dir", "", "")
-	binary := flags.String("xray", "xray", "")
+	binary := flags.String("xray", "", "")
 	once := flags.Bool("once", false, "")
 	control := flags.String("control-url", "", "")
 	vpn := flags.String("vpn-url", "", "")
@@ -64,7 +66,7 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 		return 0
 	}
 	encoder := json.NewEncoder(output)
-	if err != nil || flags.NArg() != 0 || *state == "" || *binary == "" || *name == "" || *interval <= 0 || *parallel <= 0 || *timeout <= 0 {
+	if err != nil || flags.NArg() != 0 || *state == "" || *name == "" || *interval <= 0 || *parallel <= 0 || *timeout <= 0 {
 		return startupError(encoder, "invalid_arguments", 2)
 	}
 	controlURL, err := target(*control, *controlFile, monitor.DefaultControlURL)
@@ -74,6 +76,25 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	vpnURL, err := target(*vpn, *vpnFile, monitor.DefaultVPNURL)
 	if err != nil {
 		return startupError(encoder, "invalid_vpn_target", 2)
+	}
+	configured := monitorconfig.ConfiguredXray(*binary)
+	if configured == "" {
+		configured = "xray"
+	}
+	var xray string
+	if strings.ContainsRune(configured, filepath.Separator) {
+		// Keep the configured path usable if the binary is temporarily absent.
+		// Each cycle already checks the core before any VPN probe.
+		xray, err = filepath.Abs(configured)
+		if err != nil {
+			return startupError(encoder, "xray_start", 1)
+		}
+	} else {
+		var code probe.Code
+		xray, code = probe.Executable(configured)
+		if code != probe.OK {
+			return startupError(encoder, string(code), 1)
+		}
 	}
 	store, err := storage.Open(ctx, *state)
 	if err != nil {
@@ -86,7 +107,7 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	service, err := monitor.New(monitor.Settings{
 		Subscription: *name, ControlURL: controlURL, VPNURL: vpnURL,
 		Interval: *interval, Parallelism: *parallel, Timeout: *timeout,
-	}, store, probe.Engine{Binary: *binary})
+	}, store, probe.Engine{Binary: xray})
 	if err != nil {
 		return startupError(encoder, "invalid_arguments", 2)
 	}
@@ -98,6 +119,7 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 		return startupError(encoder, "watcher_control_unavailable", 1)
 	}
 	defer watcher.Close()
+	watcher.SetXrayPath(xray)
 	var lastStatus string
 	err = service.RunConfigured(ctx, *once, watcher, func(summary monitor.Summary) error {
 		lastStatus = summary.Status

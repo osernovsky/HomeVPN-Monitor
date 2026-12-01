@@ -54,16 +54,9 @@ type xrayProcess struct {
 }
 
 func xrayCommand(ctx context.Context, binary, config string, validate bool) (*exec.Cmd, Code) {
-	path, err := exec.LookPath(binary)
-	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
-			return nil, XrayMissing
-		}
-		return nil, XrayStart
-	}
-	path, err = filepath.Abs(path)
-	if err != nil {
-		return nil, XrayStart
+	path, code := Executable(binary)
+	if code != OK {
+		return nil, code
 	}
 	args := []string{"run", "-config", config}
 	if validate {
@@ -83,6 +76,23 @@ func xrayCommand(ctx context.Context, binary, config string, validate bool) (*ex
 	})
 	// Leave stdout and stderr disconnected. Xray can emit private settings.
 	return command, OK
+}
+
+// Executable resolves a configured command once, keeping a configured symlink
+// so the watcher explicitly follows updates to that path.
+func Executable(binary string) (string, Code) {
+	path, err := exec.LookPath(binary)
+	if err != nil {
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return "", XrayMissing
+		}
+		return "", XrayStart
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return "", XrayStart
+	}
+	return path, OK
 }
 
 func startXray(ctx context.Context, binary, config string) (*xrayProcess, Code) {

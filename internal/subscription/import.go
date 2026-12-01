@@ -44,6 +44,7 @@ type Importer struct {
 	client   *http.Client
 	timeout  time.Duration
 	maxBytes int64
+	resolve  CompatibilityResolver
 }
 
 func NewImporter() *Importer {
@@ -85,7 +86,19 @@ func (i *Importer) Refresh(ctx context.Context, source string, previous Snapshot
 	if err := ctx.Err(); err != nil {
 		return result, fetchError(err)
 	}
-	result.Snapshot, result.Plan = reconcile(previous, nodes)
+	qualified, err := i.Qualify(ctx, nodes)
+	if err != nil {
+		return result, err
+	}
+	result.Report.Compatible = len(qualified.Accepted)
+	result.Report.ParserRejected = len(qualified.RejectedParser)
+	result.Report.XrayRejected = len(qualified.RejectedXray)
+	result.Report.Unsupported = result.Report.ParserRejected + result.Report.XrayRejected
+	result.Report.Uncommitted = result.Report.Compatible
+	if len(qualified.Accepted) == 0 {
+		return result, ErrNoUsable
+	}
+	result.Snapshot, result.Plan = reconcile(previous, qualified)
 	result.Report.Changes = result.Plan.counts()
 	return result, nil
 }

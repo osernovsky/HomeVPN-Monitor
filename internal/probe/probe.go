@@ -2,6 +2,7 @@
 package probe
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -11,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
@@ -60,10 +62,11 @@ func (e Engine) Health(ctx context.Context) Code {
 }
 
 // Validate checks compatibility with the current binary before a node is
-// queued for networking. Exit 23 is Xray's documented config error in run.go.
+// queued for networking. Exit 23 also covers errors opening the generated file
+// and creating the server. Only a definite outbound build error rejects a node.
 func (e Engine) Validate(ctx context.Context, outbound vless.Outbound) (code Code) {
 	if ctx.Err() != nil {
-		return cancelledOr(ctx, XrayValidation)
+		return validationInterrupted(ctx)
 	}
 	dir, err := os.MkdirTemp("", "homevpn-validate-")
 	if err != nil {
@@ -83,18 +86,78 @@ func (e Engine) Validate(ctx context.Context, outbound vless.Outbound) (code Cod
 	if code != OK {
 		return code
 	}
-	err = command.Run()
-	if ctx.Err() != nil {
-		return cancelledOr(ctx, XrayValidation)
+	output := &validationOutput{}
+	command.Stdout = output
+	command.WaitDelay = 500 * time.Millisecond
+	if err := command.Start(); err != nil {
+		if ctx.Err() != nil {
+			return validationInterrupted(ctx)
+		}
+		return XrayStart
 	}
-	if err == nil {
+	err = command.Wait()
+	if ctx.Err() != nil {
+		return validationInterrupted(ctx)
+	}
+	if err == nil && output.completed() {
 		return OK
 	}
 	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 23 {
+	if errors.As(err, &exit) && exit.ExitCode() == 23 && output.rejectsOutbound() {
 		return XrayConfig
 	}
 	return XrayValidation
+}
+
+func validationInterrupted(ctx context.Context) Code {
+	if ctx.Err() == context.DeadlineExceeded {
+		return Timeout
+	}
+	return Cancelled
+}
+
+// Only consume the small test-mode status output in memory. Never include it in
+// diagnostics, as a config error can quote connection parameters.
+type validationOutput struct {
+	buffer    bytes.Buffer
+	truncated bool
+}
+
+func (o *validationOutput) Write(p []byte) (int, error) {
+	const limit = 16 << 10
+	size := len(p)
+	if space := limit - o.buffer.Len(); len(p) > space {
+		p = p[:space]
+		o.truncated = true
+	}
+	_, _ = o.buffer.Write(p)
+	return size, nil
+}
+
+func (o *validationOutput) completed() bool {
+	if o.truncated {
+		return false
+	}
+	// Xray's asynchronous logger can write after the test status line.
+	for line := range strings.SplitSeq(o.buffer.String(), "\n") {
+		if line == "Configuration OK." {
+			return true
+		}
+	}
+	return false
+}
+
+func (o *validationOutput) rejectsOutbound() bool {
+	if o.truncated {
+		return false
+	}
+	for line := range strings.SplitSeq(o.buffer.String(), "\n") {
+		if strings.HasPrefix(line, "Failed to start: main: failed to load config files:") &&
+			strings.Contains(line, " > infra/conf: failed to build outbound config with tag ") {
+			return true
+		}
+	}
+	return false
 }
 
 // VPN uses one password-protected SOCKS listener and one VLESS outbound.

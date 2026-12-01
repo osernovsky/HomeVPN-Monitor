@@ -36,24 +36,28 @@ func (s *Store) RefreshSubscription(ctx context.Context, name, source string, im
 		s.noteImportFailure(ctx, name, subscription.Report{}, ErrSource)
 		return subscription.Report{}, ErrSource
 	}
-	// The HTTPS request must not hold a SQLite write lock. Check the stored
-	// revision again during the write so a late response cannot overwrite a
-	// refresh another invocation committed while this request was in flight.
+	// HTTPS and local Xray tests run outside the write transaction. The
+	// revision rejects a response that lost a concurrent refresh.
 	result, err := importer.Refresh(ctx, source, previous.snapshot)
 	if err != nil {
 		s.noteImportFailure(ctx, name, result.Report, err)
 		return result.Report, err
 	}
+	uncommitted := result.Report
+	result.Report.Accepted = result.Report.Compatible
+	result.Report.Uncommitted = 0
+	result.Report.Committed = true
 	err = s.saveSubscription(ctx, name, source, previous.revision, result)
 	if err != nil {
-		result.Report.Changes = subscription.ChangeCounts{}
-		s.noteImportFailure(ctx, name, result.Report, err)
+		uncommitted.Changes = subscription.ChangeCounts{}
+		s.noteImportFailure(ctx, name, uncommitted, err)
+		return uncommitted, err
 	}
-	return result.Report, err
+	return result.Report, nil
 }
 
-// ActiveNodes returns the current membership, including nodes the parser flags
-// as unsupported. The caller must independently determine Xray compatibility.
+// ActiveNodes returns the monitorable membership. Legacy parser exclusions
+// remain in storage until an explicit maintenance operation.
 func (s *Store) ActiveNodes(ctx context.Context, name string) ([]subscription.Node, error) {
 	if !validSubscriptionName(name) {
 		return nil, ErrInvalid
@@ -74,7 +78,7 @@ func (s *Store) NodeActive(ctx context.Context, name, nodeID string) (bool, erro
 		return false, ErrInvalid
 	}
 	var active bool
-	err := s.db.QueryRowContext(ctx, `SELECT active FROM nodes WHERE subscription_name = ? AND config_id = ?`, name, nodeID).Scan(&active)
+	err := s.db.QueryRowContext(ctx, `SELECT active AND parser_supported FROM nodes WHERE subscription_name = ? AND config_id = ?`, name, nodeID).Scan(&active)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -95,7 +99,7 @@ func (s *Store) loadSubscription(ctx context.Context, name string, activeOnly bo
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT sub.source_url, sub.revision, COALESCE(n.config_id, ''),
 		       COALESCE(n.display_name, ''), COALESCE(n.uri, ''), COALESCE(n.transport, ''),
-		       COALESCE(n.security, ''), COALESCE(n.parser_supported, 0), COALESCE(n.active, 0)`+subscriptionNodesJoin+` AND (NOT ? OR n.active = 1)
+		       COALESCE(n.security, ''), COALESCE(n.parser_supported, 0), COALESCE(n.active, 0)`+subscriptionNodesJoin+` AND (NOT ? OR (n.active = 1 AND n.parser_supported = 1))
 		WHERE sub.name = ? ORDER BY n.config_id`, activeOnly, name)
 	if err != nil {
 		return storedSubscription{}, dbError(err)
@@ -134,9 +138,11 @@ func (s *Store) saveSubscription(ctx context.Context, name, source string, revis
 		if updated != 1 {
 			return ErrStale
 		}
-		for _, id := range result.Plan.Disappeared {
-			if _, err := tx.ExecContext(ctx, `UPDATE nodes SET active = 0 WHERE subscription_name = ? AND config_id = ?`, name, id); err != nil {
-				return err
+		for _, inactive := range [][]string{result.Plan.Disappeared, result.Plan.Excluded} {
+			for _, id := range inactive {
+				if _, err := tx.ExecContext(ctx, `UPDATE nodes SET active = 0 WHERE subscription_name = ? AND config_id = ?`, name, id); err != nil {
+					return err
+				}
 			}
 		}
 		for _, node := range result.Snapshot.Nodes {

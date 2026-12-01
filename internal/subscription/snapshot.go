@@ -26,6 +26,7 @@ type Plan struct {
 	Existing    []string
 	Disappeared []string
 	Returned    []string
+	Excluded    []string
 }
 
 type ChangeCounts struct {
@@ -33,12 +34,14 @@ type ChangeCounts struct {
 	Existing    int `json:"existing"`
 	Disappeared int `json:"disappeared"`
 	Returned    int `json:"returned"`
+	Excluded    int `json:"excluded"`
 }
 
 func (p Plan) counts() ChangeCounts {
 	return ChangeCounts{
 		New: len(p.New), Existing: len(p.Existing),
 		Disappeared: len(p.Disappeared), Returned: len(p.Returned),
+		Excluded: len(p.Excluded),
 	}
 }
 
@@ -51,15 +54,21 @@ type ClassCount struct {
 
 // Report is safe to publish without the associated snapshot or plan.
 type Report struct {
-	Format      string       `json:"format,omitempty"`
-	Rows        int          `json:"rows"`
-	Supported   int          `json:"supported"`
-	Unsupported int          `json:"unsupported"`
-	Invalid     int          `json:"invalid"`
-	Foreign     int          `json:"foreign"`
-	Duplicates  int          `json:"duplicates"`
-	Classes     []ClassCount `json:"classes,omitempty"`
-	Changes     ChangeCounts `json:"changes"`
+	Format         string       `json:"format,omitempty"`
+	Rows           int          `json:"rows"`
+	Supported      int          `json:"supported"`
+	Unsupported    int          `json:"unsupported"`
+	Invalid        int          `json:"invalid"`
+	Foreign        int          `json:"foreign"`
+	Duplicates     int          `json:"duplicates"`
+	Compatible     int          `json:"compatible"` // Fully tested, even on a preview.
+	Accepted       int          `json:"accepted"`   // Active nodes after a successful SQLite commit.
+	Committed      bool         `json:"committed"`
+	ParserRejected int          `json:"parser_rejected"`
+	XrayRejected   int          `json:"xray_rejected"`
+	Uncommitted    int          `json:"uncommitted"`
+	Classes        []ClassCount `json:"classes,omitempty"`
+	Changes        ChangeCounts `json:"changes"`
 }
 
 type Result struct {
@@ -71,11 +80,19 @@ type Result struct {
 func (r Result) String() string   { return fmt.Sprintf("%+v", r.Report) }
 func (r Result) GoString() string { return r.String() }
 
-func reconcile(previous Snapshot, current []Node) (Snapshot, Plan) {
+func reconcile(previous Snapshot, qualified Qualification) (Snapshot, Plan) {
 	old := make(map[string]Node, len(previous.Nodes))
 	for _, node := range previous.Nodes {
 		old[node.ID] = node
 	}
+	rejected := make(map[string]bool, len(qualified.RejectedParser)+len(qualified.RejectedXray))
+	for _, id := range qualified.RejectedParser {
+		rejected[id] = true
+	}
+	for _, id := range qualified.RejectedXray {
+		rejected[id] = true
+	}
+	current := qualified.Accepted
 	var plan Plan
 	snapshot := Snapshot{Nodes: make([]Node, 0, len(previous.Nodes)+len(current))}
 	for _, node := range current {
@@ -96,7 +113,11 @@ func reconcile(previous Snapshot, current []Node) (Snapshot, Plan) {
 			continue
 		}
 		if node.Active {
-			plan.Disappeared = append(plan.Disappeared, node.ID)
+			if rejected[node.ID] {
+				plan.Excluded = append(plan.Excluded, node.ID)
+			} else {
+				plan.Disappeared = append(plan.Disappeared, node.ID)
+			}
 			node.Active = false
 		}
 		snapshot.Nodes = append(snapshot.Nodes, node)

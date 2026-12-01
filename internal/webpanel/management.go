@@ -24,7 +24,7 @@ import (
 
 const (
 	settingsTimeout = 5 * time.Second
-	importTimeout   = 21 * time.Second
+	importTimeout   = subscription.RefreshTimeout
 	requestLimit    = 12 << 10
 )
 
@@ -334,6 +334,11 @@ func (m *management) refreshSubscription(w http.ResponseWriter, r *http.Request)
 			code = http.StatusConflict
 		case errors.Is(err, storage.ErrSource), errors.Is(err, subscription.ErrURL):
 			code = http.StatusBadRequest
+		case errors.Is(err, subscription.ErrXrayRequired), errors.Is(err, subscription.ErrXrayMissing),
+			errors.Is(err, subscription.ErrXrayHealth), errors.Is(err, subscription.ErrXrayStart),
+			errors.Is(err, subscription.ErrXrayTemporary), errors.Is(err, subscription.ErrXrayAmbiguous),
+			errors.Is(err, subscription.ErrXrayTimeout), errors.Is(err, subscription.ErrXrayChanged):
+			code = http.StatusServiceUnavailable
 		}
 		writeJSON(w, code, struct {
 			Status   string               `json:"status"`

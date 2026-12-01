@@ -51,21 +51,26 @@ type Store struct {
 // Open creates or opens the database in a dedicated, private state directory.
 // Use a trusted parent directory and keep runtime state outside the checkout.
 func Open(ctx context.Context, dir string) (*Store, error) {
-	return open(ctx, dir, false)
+	return open(ctx, dir, true, false)
+}
+
+// OpenExisting does not initialize an empty file or create a missing database.
+func OpenExisting(ctx context.Context, dir string) (*Store, error) {
+	return open(ctx, dir, false, false)
 }
 
 // Migrate explicitly upgrades an existing database. Ordinary readers and
 // writers never upgrade a database they find on disk.
 func Migrate(ctx context.Context, dir string) error {
-	store, err := open(ctx, dir, true)
+	store, err := open(ctx, dir, false, true)
 	if err != nil {
 		return err
 	}
 	return store.Close()
 }
 
-func open(ctx context.Context, dir string, upgrade bool) (*Store, error) {
-	path, err := prepareDatabase(dir, !upgrade)
+func open(ctx context.Context, dir string, create, upgrade bool) (*Store, error) {
+	path, err := prepareDatabase(dir, create)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +88,7 @@ func open(ctx context.Context, dir string, upgrade bool) (*Store, error) {
 	// write lock and busy timeout also protect concurrent Store instances.
 	db.SetMaxOpenConns(1)
 	store := &Store{db: db}
-	if err := store.prepareSchema(ctx, upgrade); err != nil {
+	if err := store.prepareSchema(ctx, create, upgrade); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -135,7 +140,7 @@ func prepareDatabase(dir string, create bool) (string, error) {
 	return path, nil
 }
 
-func (s *Store) prepareSchema(ctx context.Context, upgrade bool) error {
+func (s *Store) prepareSchema(ctx context.Context, create, upgrade bool) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		// Use SQLite's default rollback journal. Leave the journal mode of an
 		// existing file alone, including when the file belongs to another app.
@@ -162,7 +167,7 @@ func (s *Store) prepareSchema(ctx context.Context, upgrade bool) error {
 				s.version = legacyVersion
 				return nil
 			}
-		case application == 0 && version == 0 && !upgrade:
+		case application == 0 && version == 0 && create:
 			var objects int
 			if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM sqlite_schema").Scan(&objects); err != nil {
 				return err
