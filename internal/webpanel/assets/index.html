@@ -12,9 +12,17 @@
     <header>
       <div class="title-line">
         <div class="title-group"><h1>HomeVPN Monitor</h1><span class="version">v0.3.0</span></div>
-        <svg class="activity-icon" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-          <path d="M2 14h6l3-7 4 14 3-7h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
+        <div class="page-actions">
+          <svg class="activity-icon" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <path d="M2 14h6l3-7 4 14 3-7h8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <button type="button" class="icon-button" id="open-settings" aria-label="Настройки" aria-haspopup="dialog" title="Настройки">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 3h4l.6 2.5 2 .9 2.3-1 2 3.5-2 1.7v2.8l2 1.7-2 3.5-2.3-1-2 .9L14 21h-4l-.6-2.5-2-.9-2.3 1-2-3.5 2-1.7v-2.8l-2-1.7 2-3.5 2.3 1 2-.9L10 3Z"/>
+              <circle cx="12" cy="12" r="3"/>
+            </svg>
+          </button>
+        </div>
       </div>
       <div class="freshness-line">
         <div class="freshness" role="status"><span id="freshness-dot" class="dot" aria-hidden="true"></span><span id="freshness-text">Загрузка данных</span></div>
@@ -96,5 +104,83 @@
     </footer>
     <noscript>Для обновления таблицы требуется JavaScript.</noscript>
   </main>
+  <dialog id="settings-dialog" class="panel-dialog" aria-labelledby="settings-title">
+    <header class="dialog-header">
+      <h2 id="settings-title">Настройки</h2>
+      <button type="button" class="icon-button" id="close-settings" aria-label="Закрыть настройки" title="Закрыть" autofocus>×</button>
+    </header>
+    <section class="dialog-section" aria-labelledby="subscription-title">
+      <h3 id="subscription-title">Подписка</h3>
+      <div class="subscription-status">
+        <strong id="subscription-source">Загрузка…</strong>
+        <span>Последний успешный импорт <strong id="subscription-time">—</strong></span>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="replace-source" disabled>Заменить URL</button>
+        <button type="button" id="refresh-subscription" disabled>Обновить подписку</button>
+      </div>
+      <form id="source-form" class="source-form" autocomplete="off" novalidate hidden>
+        <label>Новый HTTPS-адрес <input id="new-source" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048"></label>
+        <div class="dialog-actions">
+          <button type="submit" class="dialog-primary" id="import-source" disabled>Заменить и импортировать</button>
+          <button type="button" id="cancel-source">Отмена</button>
+        </div>
+      </form>
+      <p class="dialog-message" id="import-result" role="status">—</p>
+      <dl class="import-counts" id="import-counts" hidden>
+        <div><dt>Получено</dt><dd data-count="total">—</dd></div>
+        <div><dt>Новых</dt><dd data-count="new">—</dd></div>
+        <div><dt>Существующих</dt><dd data-count="existing">—</dd></div>
+        <div><dt>Исчезнувших</dt><dd data-count="disappeared">—</dd></div>
+        <div><dt>Вернувшихся</dt><dd data-count="returned">—</dd></div>
+        <div><dt>Неподдерж.</dt><dd data-count="unsupported">—</dd></div>
+      </dl>
+    </section>
+    <form id="monitor-form" autocomplete="off" novalidate>
+      <section class="dialog-section" aria-labelledby="monitor-title">
+        <h3 id="monitor-title">Мониторинг</h3>
+        <div class="monitor-fields">
+          <label>Интервал, мин <input id="poll-interval" type="number" min="1" max="60" step="any" inputmode="decimal" required></label>
+          <label>Параллельных <input id="poll-parallelism" type="number" min="1" max="16" step="1" inputmode="numeric" required></label>
+          <label>Тайм-аут, с <input id="poll-timeout" type="number" min="1" max="120" step="any" inputmode="decimal" required></label>
+        </div>
+      </section>
+      <section class="dialog-section" aria-labelledby="targets-title">
+        <h3 id="targets-title">Ресурсы проверки</h3>
+        <div class="target-fields">
+          <label>Прямой контроль
+            <small id="control-origin"></small>
+            <input id="control-target" type="url" aria-describedby="control-origin" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048">
+          </label>
+          <label>Проверка через VPN
+            <small id="vpn-origin"></small>
+            <input id="vpn-target" type="url" aria-describedby="vpn-origin" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="2048">
+          </label>
+        </div>
+        <p class="dialog-hint" id="applied-summary" hidden></p>
+        <p class="dialog-message" id="monitor-status" role="status">Загрузка настроек…</p>
+      </section>
+      <div class="dialog-footer">
+        <button type="submit" class="dialog-primary" id="save-monitor" disabled>Сохранить и применить</button>
+      </div>
+    </form>
+  </dialog>
+  <template id="copy-button-template">
+    <button type="button" class="copy-button" aria-label="Скопировать VLESS-ссылку" title="Скопировать VLESS-ссылку">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true">
+        <rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 5V4H6a2 2 0 0 0-2 2v10h1"/>
+      </svg>
+    </button>
+  </template>
+  <dialog id="copy-dialog" class="panel-dialog copy-dialog" aria-labelledby="copy-title">
+    <header class="dialog-header">
+      <h2 id="copy-title">Копирование ссылки</h2>
+      <button type="button" class="icon-button" id="close-copy" aria-label="Закрыть копирование" title="Закрыть">×</button>
+    </header>
+    <p class="dialog-hint">Выделите ссылку и скопируйте её вручную.</p>
+    <textarea id="copy-value" aria-label="VLESS-ссылка для ручного копирования" dir="ltr" rows="3" readonly autocomplete="off" spellcheck="false"></textarea>
+    <div class="dialog-footer"><button type="button" id="select-copy" class="dialog-primary">Выделить ссылку</button></div>
+  </dialog>
+  <div id="copy-feedback" class="copy-feedback" role="status" hidden></div>
 </body>
 </html>

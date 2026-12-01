@@ -3,10 +3,12 @@ package monitor
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/monitorconfig"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
@@ -20,6 +22,7 @@ const (
 	DefaultControlURL  = "https://yandex.ru/internet/"
 	DefaultVPNURL      = "https://youtube.com/"
 	writeTimeout       = 6 * time.Second
+	settingsPoll       = 2 * time.Second
 )
 
 type Settings struct {
@@ -90,22 +93,32 @@ type Monitor struct {
 }
 
 func New(settings Settings, store Store, engine Engine) (*Monitor, error) {
+	m := &Monitor{
+		store: store, engine: engine,
+		direct: func(ctx context.Context, target *url.URL) probe.Result { return probe.Direct(ctx, target, nil) },
+		now:    time.Now, wait: waitUntil,
+	}
+	if err := m.install(settings); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func (m *Monitor) install(settings Settings) error {
 	if strings.TrimSpace(settings.Subscription) == "" || settings.Interval <= 0 || settings.Timeout <= 0 || settings.Parallelism <= 0 {
-		return nil, ErrSettings
+		return ErrSettings
 	}
 	control, err := parseTarget(settings.ControlURL)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	vpn, err := parseTarget(settings.VPNURL)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return &Monitor{
-		settings: settings, store: store, engine: engine, control: control, vpn: vpn,
-		direct: func(ctx context.Context, target *url.URL) probe.Result { return probe.Direct(ctx, target, nil) },
-		now:    time.Now, wait: waitUntil,
-	}, nil
+	settings.ControlURL, settings.VPNURL = control.String(), vpn.String()
+	m.settings, m.control, m.vpn = settings, control, vpn
+	return nil
 }
 
 func parseTarget(raw string) (*url.URL, error) {
@@ -123,11 +136,32 @@ func parseTarget(raw string) (*url.URL, error) {
 // Run executes the first cycle immediately. Future cycles are aligned to the
 // startup time. Ticks that expire during a cycle are counted and discarded.
 func (m *Monitor) Run(ctx context.Context, once bool, emit func(Summary) error) error {
-	next := m.now()
+	return m.RunConfigured(ctx, once, nil, emit)
+}
+
+type Configuration interface {
+	Load() (monitorconfig.Document, error)
+	Confirm(monitorconfig.Confirmation)
+}
+
+// RunConfigured changes effective settings only when no cycle is in flight.
+// The old interval accounts for missed ticks while that cycle was running.
+func (m *Monitor) RunConfigured(ctx context.Context, once bool, source Configuration, emit func(Summary) error) error {
+	revision := ""
+	if source != nil {
+		var err error
+		revision, err = m.reload(source, revision, true)
+		if err != nil {
+			return err
+		}
+	}
+	start := m.now()
 	for ctx.Err() == nil {
+		interval := m.settings.Interval
 		summary, code := m.cycle(ctx)
+		var next time.Time
 		if !once {
-			next, summary.MissedCycles = nextCycle(next.Add(m.settings.Interval), m.now(), m.settings.Interval)
+			next, summary.MissedCycles = nextCycle(start.Add(interval), m.now(), interval)
 		}
 		if emit(summary) != nil {
 			if code != "" {
@@ -138,11 +172,76 @@ func (m *Monitor) Run(ctx context.Context, once bool, emit func(Summary) error) 
 		if code != "" {
 			return code
 		}
-		if once || !m.wait(ctx, next) {
+		if once || ctx.Err() != nil {
 			return nil
 		}
+		if source == nil {
+			if !m.wait(ctx, next) {
+				return nil
+			}
+		} else {
+			revision, next = m.reconsider(source, revision, start, next)
+			for m.now().Before(next) {
+				until := m.now().Add(settingsPoll)
+				if next.Before(until) {
+					until = next
+				}
+				if !m.wait(ctx, until) {
+					return nil
+				}
+				revision, next = m.reconsider(source, revision, start, next)
+			}
+		}
+		start = next
 	}
 	return nil
+}
+
+func (m *Monitor) reconsider(source Configuration, revision string, start, next time.Time) (string, time.Time) {
+	previous := m.settings.Interval
+	revision, _ = m.reload(source, revision, false)
+	if previous != m.settings.Interval {
+		// If the shorter interval is already due, start once now. A settings
+		// change never queues ticks that did not exist in the old schedule.
+		next = start.Add(m.settings.Interval)
+		if now := m.now(); next.Before(now) {
+			next = now
+		}
+	}
+	return revision, next
+}
+
+func (m *Monitor) reload(source Configuration, revision string, startup bool) (string, error) {
+	doc, err := source.Load()
+	if errors.Is(err, monitorconfig.ErrMissing) && revision == "" {
+		err = nil // The launch arguments are effective until the first save.
+	}
+	if err == nil && doc.Revision != revision {
+		settings := doc.Settings
+		err = m.install(Settings{
+			Subscription: m.settings.Subscription, ControlURL: settings.ControlURL, VPNURL: settings.VPNURL,
+			Interval: settings.Interval, Timeout: settings.Timeout, Parallelism: settings.Parallelism,
+		})
+		if err == nil {
+			revision = doc.Revision
+		}
+	}
+	var code monitorconfig.Error
+	if err != nil && !errors.As(err, &code) {
+		code = monitorconfig.ErrInvalid
+	}
+	if startup && code != "" {
+		// A corrupt saved file at startup cannot supply a known-good snapshot.
+		return revision, code
+	}
+	source.Confirm(monitorconfig.Confirmation{
+		Subscription: m.settings.Subscription, Revision: revision, ReloadError: code,
+		Settings: monitorconfig.Settings{
+			Interval: m.settings.Interval, Parallelism: m.settings.Parallelism, Timeout: m.settings.Timeout,
+			ControlURL: m.settings.ControlURL, VPNURL: m.settings.VPNURL,
+		},
+	})
+	return revision, nil
 }
 
 func nextCycle(next, finished time.Time, interval time.Duration) (time.Time, int64) {

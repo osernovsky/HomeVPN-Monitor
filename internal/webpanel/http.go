@@ -1,4 +1,4 @@
-// Package webpanel serves the private read-only status panel.
+// Package webpanel serves the private panel and its management API.
 package webpanel
 
 import (
@@ -15,6 +15,7 @@ import (
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/status"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
 )
 
 const (
@@ -23,33 +24,42 @@ const (
 	concurrentSnapshots = 2
 )
 
-//go:embed assets/index.html assets/panel.css assets/panel.mjs assets/model.mjs
+//go:embed assets/index.html assets/panel.css assets/panel.mjs assets/model.mjs assets/settings.mjs
 var files embed.FS
 
 type asset struct{ name, contentType string }
 
 var assets = map[string]asset{
-	"/":                 {"index.html", "text/html; charset=utf-8"},
-	"/assets/panel.css": {"panel.css", "text/css; charset=utf-8"},
-	"/assets/panel.mjs": {"panel.mjs", "text/javascript; charset=utf-8"},
-	"/assets/model.mjs": {"model.mjs", "text/javascript; charset=utf-8"},
+	"/":                    {"index.html", "text/html; charset=utf-8"},
+	"/assets/panel.css":    {"panel.css", "text/css; charset=utf-8"},
+	"/assets/panel.mjs":    {"panel.mjs", "text/javascript; charset=utf-8"},
+	"/assets/model.mjs":    {"model.mjs", "text/javascript; charset=utf-8"},
+	"/assets/settings.mjs": {"settings.mjs", "text/javascript; charset=utf-8"},
 }
 
 type handler struct {
 	capture func(context.Context) (status.Snapshot, error)
 	slots   chan struct{}
+	manage  *management
 }
 
 func NewHandler(stateDir string, settings status.Settings) http.Handler {
+	return newHandler(stateDir, settings, subscription.NewImporter())
+}
+
+func newHandler(stateDir string, settings status.Settings, importer *subscription.Importer) *handler {
+	manage := newManagement(stateDir, settings.Subscription, importer)
 	return &handler{
-		slots: make(chan struct{}, concurrentSnapshots),
+		slots:  make(chan struct{}, concurrentSnapshots),
+		manage: manage,
 		capture: func(ctx context.Context) (status.Snapshot, error) {
+			effective := manage.snapshotSettings(ctx, settings)
 			reader, err := storage.OpenReader(ctx, stateDir)
 			if err != nil {
 				return status.Snapshot{}, err
 			}
 			defer reader.Close()
-			return status.Capture(ctx, reader, settings, time.Now())
+			return status.Capture(ctx, reader, effective, time.Now())
 		},
 	}
 }
@@ -110,7 +120,14 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "forbidden_request")
 		return
 	}
-	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.ContentLength != 0 || len(r.TransferEncoding) != 0 {
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if h.manage != nil && h.manage.route(w, r) {
+		return
+	}
+	if hasBody(r) {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -144,6 +161,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(data)
 	}
 }
+
+func hasBody(r *http.Request) bool { return r.ContentLength != 0 || len(r.TransferEncoding) != 0 }
 
 func (h *handler) snapshot(w http.ResponseWriter, r *http.Request) {
 	// Bound concurrent reads. Slow clients do not keep a slot while sending JSON.

@@ -45,6 +45,9 @@ jobs:
       - name: Go unit tests
         run: go test -count=1 -skip "$XRAY_TEST_PATTERN" ./...
 
+      - name: Web presentation tests
+        run: node --test internal/webpanel/*.test.mjs
+
       - name: Install verified Xray-core
         env:
           XRAY_VERSION: v26.11.9

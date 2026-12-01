@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/monitor"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/monitorconfig"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/storage"
@@ -30,6 +32,9 @@ const usage = `Usage: homevpn-watch -state-dir DIR [options]
   -control-url-file FILE  Private file for the direct HTTPS URL, including any query.
   -vpn-url-file FILE      Private file for the VPN HTTPS URL, including any query.
   -once                   Run one cycle and exit.
+
+  Saved monitor settings take precedence over the startup interval, parallelism,
+  timeout and target options. Without a saved file, these options seed the watcher.
 `
 
 func main() {
@@ -85,11 +90,23 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	if err != nil {
 		return startupError(encoder, "invalid_arguments", 2)
 	}
+	watcher, err := monitorconfig.StartWatcher(*state)
+	if errors.Is(err, monitorconfig.ErrBusy) {
+		return startupError(encoder, "watcher_already_running", 1)
+	}
+	if err != nil {
+		return startupError(encoder, "watcher_control_unavailable", 1)
+	}
+	defer watcher.Close()
 	var lastStatus string
-	err = service.Run(ctx, *once, func(summary monitor.Summary) error {
+	err = service.RunConfigured(ctx, *once, watcher, func(summary monitor.Summary) error {
 		lastStatus = summary.Status
 		return encoder.Encode(summary)
 	})
+	var configErr monitorconfig.Error
+	if errors.As(err, &configErr) {
+		return startupError(encoder, string(configErr), 1)
+	}
 	if err != nil || (*once && lastStatus == "skipped") {
 		return 1
 	}
