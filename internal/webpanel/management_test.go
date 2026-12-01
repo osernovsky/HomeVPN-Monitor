@@ -80,7 +80,7 @@ func adminPost(h http.Handler, path, token string, value any) *httptest.Response
 }
 
 func TestManagementHTTPRejectsCrossOriginAndMalformedBodies(t *testing.T) {
-	h := NewHandler(filepath.Join(t.TempDir(), "missing"), status.Settings{Subscription: managementSub}, "")
+	h := NewHandler(filepath.Join(t.TempDir(), "missing"), status.Settings{Subscription: managementSub}, "", AccessPolicy{})
 	token := readSettings(t, h).CSRFToken
 	for _, spec := range []struct {
 		host, origin, csrf, media, body string

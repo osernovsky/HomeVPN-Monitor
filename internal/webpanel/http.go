@@ -6,11 +6,8 @@ import (
 	"embed"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/http"
-	"net/netip"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/monitorconfig"
@@ -42,11 +39,14 @@ type handler struct {
 	capture func(context.Context) (status.Snapshot, error)
 	slots   chan struct{}
 	manage  *management
+	access  AccessPolicy
 }
 
-func NewHandler(stateDir string, settings status.Settings, xray string) http.Handler {
+func NewHandler(stateDir string, settings status.Settings, xray string, access AccessPolicy) http.Handler {
 	importer := subscription.NewImporter().WithCompatibility(monitorconfig.XrayResolver(stateDir, xray))
-	return newHandler(stateDir, settings, importer)
+	h := newHandler(stateDir, settings, importer)
+	h.access = access
+	return h
 }
 
 func newHandler(stateDir string, settings status.Settings, importer *subscription.Importer) *handler {
@@ -66,50 +66,6 @@ func newHandler(stateDir string, settings status.Settings, importer *subscriptio
 	}
 }
 
-// ListenAddress keeps this unauthenticated private stage on loopback, even
-// when the operator selects a different address or port.
-func ListenAddress(address string) (string, error) {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil || !loopbackHost(host) || !validPort(port) {
-		return "", errors.New("invalid_listen_address")
-	}
-	if strings.EqualFold(host, "localhost") {
-		host = "127.0.0.1"
-	}
-	return net.JoinHostPort(host, port), nil
-}
-
-func loopbackHost(host string) bool {
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	address, err := netip.ParseAddr(host)
-	return err == nil && address.Zone() == "" && address.Unmap().IsLoopback()
-}
-
-func validPort(port string) bool {
-	_, err := strconv.ParseUint(port, 10, 16)
-	return err == nil
-}
-
-func localRequest(r *http.Request) bool {
-	host, port, err := net.SplitHostPort(r.Host)
-	if err != nil {
-		host = r.Host
-		if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-			host = host[1 : len(host)-1]
-		}
-	} else if !validPort(port) {
-		return false
-	}
-	// A non-loopback Host can be sent to a loopback socket through DNS rebinding.
-	if !loopbackHost(host) || strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
-		return false
-	}
-	origins := r.Header.Values("Origin")
-	return len(origins) == 0 || (len(origins) == 1 && strings.EqualFold(origins[0], "http://"+r.Host))
-}
-
 func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header := w.Header()
 	header.Set("Cache-Control", "no-store")
@@ -118,7 +74,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	header.Set("Cross-Origin-Resource-Policy", "same-origin")
 	header.Set("Referrer-Policy", "no-referrer")
 	header.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-	if !localRequest(r) {
+	if !h.access.allows(r) {
 		writeError(w, http.StatusForbidden, "forbidden_request")
 		return
 	}

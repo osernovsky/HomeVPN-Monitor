@@ -68,8 +68,10 @@ func (m *management) route(w http.ResponseWriter, r *http.Request) bool {
 	if !allow(w, r, http.MethodPost) {
 		return true
 	}
+	// The handler has already checked any supplied Origin against its access
+	// policy. A stateful operation also requires that header to be present.
 	origins, tokens := r.Header.Values("Origin"), r.Header.Values("X-CSRF-Token")
-	if len(origins) != 1 || !strings.EqualFold(origins[0], "http://"+r.Host) ||
+	if len(origins) != 1 ||
 		len(tokens) != 1 || subtle.ConstantTimeCompare([]byte(tokens[0]), []byte(m.csrf)) != 1 {
 		writeError(w, http.StatusForbidden, "forbidden_request")
 		return true

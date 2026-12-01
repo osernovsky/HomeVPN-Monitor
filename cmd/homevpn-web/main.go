@@ -31,7 +31,9 @@ const usage = `Usage: homevpn-web -state-dir DIR [options]
   -vpn-url-file FILE     Private file with the complete VPN target, including any query.
   -interval DURATION     Fallback display interval (default: 5m).
   -stale-after DURATION  Override the staleness threshold (default: twice the interval).
-  -listen HOST:PORT      Loopback HTTP listener (default: 127.0.0.1:8080).
+  -listen HOST:PORT      HTTP listener (default: 127.0.0.1:8080).
+  -public-origin URL    Exact external HTTPS origin. Requires -trusted-proxy.
+  -trusted-proxy IP     Immediate proxy IP or CIDR. Repeat for more peers.
 
   A live watcher confirmation supersedes the fallback target and interval.
 `
@@ -54,6 +56,12 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	interval := flags.Duration("interval", monitor.DefaultInterval, "")
 	staleAfter := flags.Duration("stale-after", 0, "")
 	listen := flags.String("listen", webpanel.DefaultListen, "")
+	origin := flags.String("public-origin", "", "")
+	var trusted []string
+	flags.Func("trusted-proxy", "", func(peer string) error {
+		trusted = append(trusted, peer)
+		return nil
+	})
 	err := flags.Parse(args)
 	if err == flag.ErrHelp {
 		fmt.Fprint(output, usage)
@@ -68,9 +76,9 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	if err != nil {
 		return diagnostic(encoder, "invalid_vpn_target", 2)
 	}
-	address, err := webpanel.ListenAddress(*listen)
+	address, access, err := webpanel.ConfigureAccess(*listen, *origin, trusted)
 	if err != nil {
-		return diagnostic(encoder, "invalid_listen_address", 2)
+		return diagnostic(encoder, err.Error(), 2)
 	}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
@@ -80,7 +88,7 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	server := &http.Server{
 		Handler: webpanel.NewHandler(*stateDir, status.Settings{
 			Subscription: *name, Target: target, Interval: *interval, StaleAfter: *staleAfter,
-		}, *xray),
+		}, *xray, access),
 		ReadHeaderTimeout: 3 * time.Second,
 		ReadTimeout:       5 * time.Second,
 		WriteTimeout:      65 * time.Second,
