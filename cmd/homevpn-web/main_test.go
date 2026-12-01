@@ -13,11 +13,6 @@ func TestWebRejectsInvalidOptionsWithoutReflectingThem(t *testing.T) {
 		errorCategory string
 	}{
 		{[]string{"-listen", "192.0.2.1:8080"}, "invalid_listen_address"},
-		{[]string{"-listen", "192.0.2.1:8080", "-public-origin", "https://panel.example.invalid"}, "invalid_proxy_configuration"},
-		{[]string{"-trusted-proxy", "192.0.2.2"}, "invalid_proxy_configuration"},
-		{[]string{"-public-origin", "https://panel.example.invalid/?secret=private-fixture", "-trusted-proxy", "192.0.2.2"}, "invalid_proxy_configuration"},
-		{[]string{"-listen", "0.0.0.0:8080", "-public-origin", "https://panel.example.invalid", "-trusted-proxy", "192.0.2.2"}, "invalid_listen_address"},
-		{[]string{"-public-origin", "https://panel.example.invalid", "-trusted-proxy", "0.0.0.0/0"}, "invalid_proxy_configuration"},
 		{[]string{"-vpn-url", "https://example.invalid/?secret=private-fixture"}, "invalid_vpn_target"},
 		{[]string{"-interval", "0s"}, "invalid_arguments"},
 		{[]string{"-stale-after", "-5m"}, "invalid_arguments"},

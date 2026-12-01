@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +48,60 @@ func testManagement(t *testing.T, dir, target string, upstream http.HandlerFunc)
 	return newHandler(dir, status.Settings{Subscription: managementSub, Target: target, Interval: 5 * time.Minute}, importer), writer, server.URL
 }
 
+func TestPrivateLANAccess(t *testing.T) {
+	const authority = "192.168.50.10:8080"
+	const origin = "http://" + authority
+	h := NewHandler(t.TempDir(), status.Settings{Subscription: managementSub}, "", netip.MustParseAddrPort(authority))
+	send := func(method, path, host, source, requestOrigin, token string) *httptest.ResponseRecorder {
+		t.Helper()
+		var body *strings.Reader
+		if method == http.MethodPost {
+			body = strings.NewReader("{}")
+		} else {
+			body = strings.NewReader("")
+		}
+		req := httptest.NewRequest(method, origin+path, body)
+		req.Host, req.RemoteAddr = host, source
+		req.Header.Set("X-Forwarded-Host", authority)
+		if requestOrigin != "" {
+			req.Header.Set("Origin", requestOrigin)
+		}
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-CSRF-Token", token)
+		}
+		out := httptest.NewRecorder()
+		h.ServeHTTP(out, req)
+		return out
+	}
+	for _, source := range []string{"192.168.50.20:1234", "100.64.0.6:4321"} {
+		if got := send(http.MethodGet, "/", authority, source, "", "").Code; got != 200 {
+			t.Fatalf("private client received %d", got)
+		}
+	}
+	const source = "192.168.50.20:1234"
+	view := typedResponse[settingsView](t, send(http.MethodGet, "/api/settings", authority, source, "", ""), 200)
+	if view.CSRFToken == "" {
+		t.Fatal("missing CSRF token")
+	}
+	for _, check := range []struct {
+		host, requestOrigin, token string
+		want                       int
+	}{
+		{authority, origin, view.CSRFToken, 400}, // The empty copy payload reaches validation.
+		{authority, origin, "", 403},
+		{authority, "http://example.invalid", view.CSRFToken, 403},
+		{authority, "", view.CSRFToken, 403},
+		{"example.invalid", origin, view.CSRFToken, 403},
+		{"192.168.50.10:8081", origin, view.CSRFToken, 403},
+	} {
+		got := send(http.MethodPost, "/api/nodes/copy", check.host, source, check.requestOrigin, check.token).Code
+		if got != check.want {
+			t.Fatalf("got %d for host %s and origin %s, want %d", got, check.host, check.requestOrigin, check.want)
+		}
+	}
+}
+
 func typedResponse[T any](t *testing.T, response *httptest.ResponseRecorder, code int) T {
 	t.Helper()
 	var value T
@@ -80,7 +135,7 @@ func adminPost(h http.Handler, path, token string, value any) *httptest.Response
 }
 
 func TestManagementHTTPRejectsCrossOriginAndMalformedBodies(t *testing.T) {
-	h := NewHandler(filepath.Join(t.TempDir(), "missing"), status.Settings{Subscription: managementSub}, "", AccessPolicy{})
+	h := NewHandler(filepath.Join(t.TempDir(), "missing"), status.Settings{Subscription: managementSub}, "", netip.AddrPort{})
 	token := readSettings(t, h).CSRFToken
 	for _, spec := range []struct {
 		host, origin, csrf, media, body string
