@@ -2,8 +2,8 @@
 # Run only on a disposable container host. The Ubuntu guest has no network.
 set -euo pipefail
 
-if [[ $# != 3 ]]; then
-    echo "Usage: $0 INITIAL_ARCHIVE UPDATE_ARCHIVE XRAY_BINARY" >&2
+if [[ $# != 5 ]]; then
+    echo "Usage: $0 INITIAL_ARCHIVE UPDATE_ARCHIVE XRAY_BINARY PROBE_TEST_BINARY PUBLISHED_V040_ARCHIVE" >&2
     exit 2
 fi
 scripts=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -21,10 +21,12 @@ cleanup() {
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
-mkdir "$scratch"/{initial,update}
+mkdir "$scratch"/{initial,update,published}
 tar -xf "$1" --strip-components=1 -C "$scratch/initial"
 tar -xf "$2" --strip-components=1 -C "$scratch/update"
 install -m 0755 "$3" "$scratch/xray"
+install -m 0755 "$4" "$scratch/probe-integration.test"
+tar -xf "$5" --strip-components=1 -C "$scratch/published"
 cp "$scripts"/{fixture,lifecycle,admin_security}.py "$scratch/"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Synthetic loopback' \
     -addext 'subjectAltName=IP:11.0.0.2,DNS:node.fixture.invalid' -keyout "$scratch/key.pem" -out "$scratch/cert.pem"

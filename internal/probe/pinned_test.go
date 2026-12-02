@@ -79,6 +79,12 @@ func TestXrayPinnedTransports(t *testing.T) {
 			map[string]any{"network": "raw", "security": "reality", "realitySettings": reality},
 		},
 		{
+			"gRPC/Reality", "type=grpc&security=reality&serviceName=probe&fp=chrome&sid=" + shortID +
+				"&pbk=" + base64.RawURLEncoding.EncodeToString(key.PublicKey().Bytes()),
+			map[string]any{"network": "grpc", "security": "reality", "realitySettings": reality,
+				"grpcSettings": map[string]string{"serviceName": "probe"}},
+		},
+		{
 			"XHTTP/TLS", "type=xhttp&security=tls&path=%2Fprobe&mode=packet-up&alpn=h2",
 			map[string]any{"network": "xhttp", "security": "tls", "tlsSettings": tlsSettings,
 				"xhttpSettings": map[string]string{"path": "/probe", "mode": "packet-up", "host": serverName}},
@@ -137,6 +143,31 @@ func TestXrayPinnedTransports(t *testing.T) {
 			assertResult(t, engine.VPN(ctx, node, endpoint, false), AddressBlocked)
 			if lookups != 2 || hits.Load() != 1 || node.Settings.Address != fixtureName {
 				t.Fatalf("unexpected lookup, HTTPS request or change to the original node: %d / %d", lookups, hits.Load())
+			}
+			if spec.name == "gRPC/Reality" {
+				inactiveIPv6 := netip.IPv6Loopback()
+				engine.Policy.Allow = func(address netip.Addr) bool { return address == fixture || address == inactiveIPv6 }
+				for _, order := range []struct {
+					name      string
+					addresses []netip.Addr
+					wantOK    bool
+				}{
+					{"A_first", []netip.Addr{fixture, inactiveIPv6}, true},
+					{"AAAA_first", []netip.Addr{inactiveIPv6, fixture}, false},
+				} {
+					t.Run(order.name, func(t *testing.T) {
+						engine.Policy.Resolver = pinnedResolver(func(_ context.Context, _, _ string) ([]netip.Addr, error) {
+							return order.addresses, nil
+						})
+						ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+						defer cancel()
+						result := engine.VPN(ctx, node, endpoint, false)
+						t.Logf("Результат %q, HTTPS начат: %t", result.Code, result.Attempted)
+						if !result.Attempted || (result.Code == OK) != order.wantOK {
+							t.Fatal("Порядок A/AAAA дал неожиданный результат")
+						}
+					})
+				}
 			}
 		})
 	}

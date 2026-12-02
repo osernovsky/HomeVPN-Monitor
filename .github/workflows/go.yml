@@ -98,10 +98,12 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-24.04
+            legacy_sha256: bc9dc4992b4fa397ed80e6f3bfa651145af333cb37fcf85740faaa8d6c77a9ec
             xray_asset: Xray-linux-64.zip
             xray_sha256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
           - arch: arm64
             runner: ubuntu-24.04-arm
+            legacy_sha256: 8d39ec00dcb41ba271f014454407d37cecb60b79265a61378fd8f223ce72a2dc
             xray_asset: Xray-linux-arm64-v8a.zip
             xray_sha256: 64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be
     runs-on: ${{ matrix.runner }}
@@ -112,6 +114,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
       XRAY_ASSET: ${{ matrix.xray_asset }}
       XRAY_SHA256: ${{ matrix.xray_sha256 }}
+      LEGACY_SHA256: ${{ matrix.legacy_sha256 }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -123,12 +126,22 @@ jobs:
           cache: false
       - name: Build reproducible archives
         run: |
-          packaging/build-linux.sh HEAD "$ARCH" "$RUNNER_TEMP/initial"
-          packaging/build-linux.sh HEAD "$ARCH" "$RUNNER_TEMP/repeated"
+          # Маркировка кандидата действует только в стенде без тега или изменения рабочей ветки.
+          version_blob=$(printf 'v0.4.1\n' | git hash-object -w --stdin)
+          stage_index="$RUNNER_TEMP/homevpn-candidate-index"
+          GIT_INDEX_FILE="$stage_index" git read-tree HEAD
+          GIT_INDEX_FILE="$stage_index" git update-index --cacheinfo "100644,$version_blob,internal/buildinfo/VERSION"
+          notes_blob=$(printf '# Кандидат v0.4.1\n\nСборка предназначена для испытаний отката.\n' | git hash-object -w --stdin)
+          GIT_INDEX_FILE="$stage_index" git update-index --add --cacheinfo "100644,$notes_blob,docs/RELEASE-v0.4.1.md"
+          candidate_tree=$(GIT_INDEX_FILE="$stage_index" git write-tree)
+          candidate=$(git -c user.name=Fixture -c user.email=fixture@example.invalid \
+            commit-tree "$candidate_tree" -p HEAD -m 'Кандидат v0.4.1 для проверки отката')
+          packaging/build-linux.sh "$candidate" "$ARCH" "$RUNNER_TEMP/initial"
+          packaging/build-linux.sh "$candidate" "$ARCH" "$RUNNER_TEMP/repeated"
           diff -r "$RUNNER_TEMP/initial" "$RUNNER_TEMP/repeated"
           (cd "$RUNNER_TEMP/initial" && sha256sum --check --strict ./*.sha256)
           simulated_update=$(git -c user.name=Fixture -c user.email=fixture@example.invalid \
-            commit-tree "$(git rev-parse 'HEAD^{tree}')" -p HEAD -m 'Synthetic update')
+            commit-tree "$candidate_tree" -p "$candidate" -m 'Следующая сборка для испытания обновления')
           packaging/build-linux.sh "$simulated_update" "$ARCH" "$RUNNER_TEMP/update"
       - name: Install verified Xray and test on the native architecture
         run: |
@@ -142,6 +155,14 @@ jobs:
           ./xray version
           cd "$GITHUB_WORKSPACE"
           HOMEVPN_TEST_XRAY="$RUNNER_TEMP/xray" go test -count=1 ./...
-      - name: Verify install, update and cold boot under systemd
+      - name: Verify install, update, rollback and cold boot under systemd
         run: |
-          packaging/tests/systemd.sh "$RUNNER_TEMP"/initial/*.tar.gz "$RUNNER_TEMP"/update/*.tar.gz "$RUNNER_TEMP/xray"
+          legacy_name="homevpn-monitor-v0.4.0-linux-$ARCH.tar.gz"
+          legacy_archive="$RUNNER_TEMP/$legacy_name"
+          curl --disable --fail --silent --show-error --location \
+            --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 90 --retry 2 \
+            --output "$legacy_archive" "https://github.com/osernovsky/HomeVPN-Monitor/releases/download/v0.4.0/$legacy_name"
+          printf '%s  %s\n' "$LEGACY_SHA256" "$legacy_archive" | sha256sum --check --strict
+          go test -c -o "$RUNNER_TEMP/probe-integration.test" ./internal/probe
+          packaging/tests/systemd.sh "$RUNNER_TEMP"/initial/*.tar.gz "$RUNNER_TEMP"/update/*.tar.gz \
+            "$RUNNER_TEMP/xray" "$RUNNER_TEMP/probe-integration.test" "$legacy_archive"

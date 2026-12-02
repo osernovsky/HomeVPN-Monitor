@@ -53,6 +53,7 @@ class MaintenanceTests(unittest.TestCase):
         self.stack.enter_context(patch.object(module, "stop_services"))
         self.stack.enter_context(patch.object(module, "active_services", return_value=list(module.UNITS)))
         self.stack.enter_context(patch.object(module, "start_services", side_effect=lambda units: self.starts.append(units)))
+        self.stack.enter_context(patch.object(module, "start_and_check", side_effect=lambda units, _: self.starts.append(units)))
 
     def private(self, path, body, owner):
         path.write_text(body)
