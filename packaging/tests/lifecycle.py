@@ -215,6 +215,8 @@ def exercise_late_failure(first, update):
     original = admin["start_and_check"]
     before = set(observations())
     new_rows = set()
+    backups = Path("/var/backups/homevpn-monitor")
+    older_backups = set(backups.iterdir())
 
     def fail_after_readiness(active, release):
         original(active, release)
@@ -234,9 +236,8 @@ def exercise_late_failure(first, update):
         admin["start_and_check"] = original
     assert CURRENT.resolve().name == release_id(first)
     assert before | new_rows <= set(observations())
-    backups = Path("/var/backups/homevpn-monitor")
-    preserved = [path for path in backups.iterdir()
-                 if path.is_dir() and (path / "release").is_file()
+    preserved = [path for path in set(backups.iterdir()) - older_backups
+                 if (path / DB.name).is_file() and (path / "release").is_file()
                  and (path / "release").read_text().strip() == release_id(update)]
     assert any(new_rows <= set(observations(path / DB.name)) for path in preserved)
     wait_for(lambda: confirm(2), "подтверждение после автоматического возврата бинарников")
@@ -247,6 +248,8 @@ def exercise_late_restore(first, backup):
     original = admin["start_and_check"]
     before = set(observations(backup / DB.name))
     measured = set()
+    backups = Path("/var/backups/homevpn-monitor")
+    older_backups = set(backups.iterdir())
 
     def fail_after_readiness(active, release):
         original(active, release)
@@ -266,9 +269,8 @@ def exercise_late_restore(first, backup):
         admin["start_and_check"] = original
     assert all(unit_pid(unit) == 0 for unit in UNITS)
     assert before | measured <= set(observations())
-    backups = Path("/var/backups/homevpn-monitor")
-    preserved = [path for path in backups.iterdir()
-                 if path.is_dir() and (path / "release").is_file() and (path / DB.name).is_file()]
+    preserved = [path for path in set(backups.iterdir()) - older_backups
+                 if (path / "release").is_file() and (path / DB.name).is_file()]
     assert any(measured <= set(observations(path / DB.name)) for path in preserved)
     run("systemctl", "start", *UNITS)
 
