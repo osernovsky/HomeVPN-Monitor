@@ -25,7 +25,7 @@ mkdir "$scratch"/{initial,update}
 tar -xf "$1" --strip-components=1 -C "$scratch/initial"
 tar -xf "$2" --strip-components=1 -C "$scratch/update"
 install -m 0755 "$3" "$scratch/xray"
-cp "$scripts"/{fixture,lifecycle}.py "$scratch/"
+cp "$scripts"/{fixture,lifecycle,admin_security}.py "$scratch/"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Synthetic loopback' \
     -addext 'subjectAltName=IP:127.0.0.1' -keyout "$scratch/key.pem" -out "$scratch/cert.pem"
 chmod 0755 "$scratch"
@@ -46,6 +46,7 @@ wait_for_systemd() {
     return 1
 }
 wait_for_systemd
+docker exec "$container" python3 /fixture/admin_security.py
 docker exec "$container" python3 /fixture/lifecycle.py exercise
 docker stop --time 45 "$container"
 docker start "$container"

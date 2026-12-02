@@ -1,5 +1,7 @@
 [Unit]
 Description=HomeVPN Monitor VPN monitoring scheduler
+RequiresMountsFor=/var/backups/homevpn-monitor
+ConditionPathExists=!/var/backups/homevpn-monitor/.restore-pending
 Wants=network-online.target
 After=network-online.target
 
@@ -12,7 +14,7 @@ StateDirectoryMode=0700
 WorkingDirectory=/var/lib/homevpn-monitor
 UMask=0077
 EnvironmentFile=/etc/homevpn-monitor/homevpn.env
-ExecStart=/opt/homevpn-monitor/current/bin/homevpn-watch -state-dir /var/lib/homevpn-monitor -subscription ${HOMEVPN_SUBSCRIPTION} -xray ${HOMEVPN_XRAY} -interval ${HOMEVPN_INTERVAL} -vpn-url ${HOMEVPN_VPN_URL} -vpn-url-file ${HOMEVPN_VPN_FILE} -parallel ${HOMEVPN_PARALLEL} -timeout ${HOMEVPN_TIMEOUT} -control-url ${HOMEVPN_CONTROL_URL} -control-url-file ${HOMEVPN_CONTROL_FILE}
+ExecStart=/opt/homevpn-monitor/current/bin/homevpn-watch -state-dir /var/lib/homevpn-monitor -subscription ${HOMEVPN_SUBSCRIPTION} -xray ${HOMEVPN_XRAY} -interval ${HOMEVPN_INTERVAL} -vpn-url-file ${HOMEVPN_VPN_FILE} -parallel ${HOMEVPN_PARALLEL} -timeout ${HOMEVPN_TIMEOUT} -control-url-file ${HOMEVPN_CONTROL_FILE}
 Restart=on-failure
 RestartSec=3s
 KillMode=mixed

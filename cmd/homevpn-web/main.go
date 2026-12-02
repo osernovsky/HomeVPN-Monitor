@@ -53,7 +53,7 @@ func run(ctx context.Context, args []string, output io.Writer) int {
 	stateDir := flags.String("state-dir", "", "")
 	name := flags.String("subscription", "default", "")
 	xray := flags.String("xray", "", "")
-	vpn := flags.String("vpn-url", "", "")
+	vpn := flags.String("vpn-url", os.Getenv("HOMEVPN_VPN_URL"), "")
 	vpnFile := flags.String("vpn-url-file", "", "")
 	interval := flags.Duration("interval", monitor.DefaultInterval, "")
 	staleAfter := flags.Duration("stale-after", 0, "")

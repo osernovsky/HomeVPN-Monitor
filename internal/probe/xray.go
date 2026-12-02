@@ -69,7 +69,7 @@ func xrayCommand(ctx context.Context, binary, config string, validate bool) (*ex
 	command.Env = slices.DeleteFunc(command.Environ(), func(pair string) bool {
 		name, _, _ := strings.Cut(pair, "=")
 		switch strings.ReplaceAll(strings.ToUpper(name), ".", "_") {
-		case "XRAY_LOCATION_CONFDIR", "XRAY_BROWSER_DIALER":
+		case "XRAY_LOCATION_CONFDIR", "XRAY_BROWSER_DIALER", "HOMEVPN_CONTROL_URL", "HOMEVPN_VPN_URL":
 			return true
 		}
 		return false
