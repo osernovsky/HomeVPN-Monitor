@@ -135,6 +135,7 @@ func TestSnapshotUsesStoreAndTreatsNodeNameAsData(t *testing.T) {
 	}
 	got := snapshot.Nodes[0]
 	if got.Name != name || got.State != storage.Failure || got.LastLatencyMS != nil || got.Windows.Week.Valid != 2 ||
+		got.AverageLatency1HMS == nil || *got.AverageLatency1HMS != 100 || got.Successful1H != 1 ||
 		got.Windows.Week.FailurePercent == nil || *got.Windows.Week.FailurePercent != 50 || snapshot.Target != "https://target.example.invalid/" {
 		t.Fatal("snapshot changed the existing numeric or node contract")
 	}

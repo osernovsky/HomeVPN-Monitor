@@ -95,7 +95,8 @@ func TestCaptureNumericContract(t *testing.T) {
 	}
 	fresh := byName["Fresh"]
 	if fresh.Stale || fresh.LastCheckedAt == nil || *fresh.LastCheckedAt != now.Add(-10*time.Minute).UTC() || fresh.LastLatencyMS == nil || *fresh.LastLatencyMS != 1.501 ||
-		fresh.AverageLatencyMS == nil || *fresh.AverageLatencyMS != 1.7505 || fresh.Windows.Hour.Valid != 2 ||
+		fresh.AverageLatencyMS == nil || *fresh.AverageLatencyMS != 1.7505 ||
+		fresh.AverageLatency1HMS == nil || *fresh.AverageLatency1HMS != 1.7505 || fresh.Successful1H != 2 || fresh.Windows.Hour.Valid != 2 ||
 		fresh.Windows.Hour.FailurePercent == nil || *fresh.Windows.Hour.FailurePercent != 0 || fresh.LastErrorCategory != nil {
 		t.Fatal("fresh success lost precision, the inclusive hour boundary, or its last observation")
 	}
@@ -108,7 +109,7 @@ func TestCaptureNumericContract(t *testing.T) {
 		failure.Windows.Hour.Valid != 1 || !hasPercent(failure.Windows.Hour, 100) ||
 		failure.Windows.Day.Valid != 1 || !hasPercent(failure.Windows.Day, 100) ||
 		failure.Windows.Week.Valid != 2 || !hasPercent(failure.Windows.Week, 50) ||
-		failure.LifetimeFailures != 1 || failure.LifetimeSuccesses != 1 {
+		failure.LifetimeFailures != 1 || failure.LifetimeSuccesses != 1 || failure.Successful1H != 0 || failure.AverageLatency1HMS != nil {
 		t.Fatal("last failure was confused with earlier successful latency or the wrong window")
 	}
 	for _, name := range []string{"Unsupported", "Infrastructure", "Cancelled", "Skipped", localLabel} {
@@ -132,7 +133,7 @@ func TestCaptureNumericContract(t *testing.T) {
 			t.Fatal("the JSON exposed a private fixture outside its display label")
 		}
 	}
-	for _, nullField := range []string{`"last_checked_at":null`, `"last_latency_ms":null`, `"average_latency_ms":null`, `"failure_percent":null`, `"last_error_category":null`} {
+	for _, nullField := range []string{`"last_checked_at":null`, `"last_latency_ms":null`, `"average_latency_ms":null`, `"average_latency_1h_ms":null`, `"successful_1h":0`, `"failure_percent":null`, `"last_error_category":null`} {
 		if !strings.Contains(string(body), nullField) {
 			t.Fatal("the JSON omitted a required nullable field")
 		}
@@ -145,6 +146,9 @@ func TestCaptureNumericContract(t *testing.T) {
 	if alternate, err := Capture(t.Context(), reader, settings, now); err != nil || alternate.Target != got.Target || alternate.Summary.Success != 1 ||
 		alternate.Summary.Unknown != 7 || alternate.Summary.ValidLifetime != 1 {
 		t.Fatal("target series with the same displayed origin shared statistics")
+	}
+	if !strings.Contains(string(body), `"average_latency_1h_ms":1.7505,"successful_1h":2`) {
+		t.Fatal("JSON did not expose the exact hourly latency and count of successful observations")
 	}
 }
 

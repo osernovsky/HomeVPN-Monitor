@@ -180,6 +180,7 @@ func TestSubscriptionIdentityAndHistorySurviveRefreshAndRestart(t *testing.T) {
 	}
 	initial.Failure1H, initial.Failure24H, initial.Failure7D = nil, nil, nil
 	initial.Valid1H, initial.Valid24H, initial.Valid7D = 0, 0, 0
+	initial.AverageLatency1HNS, initial.Successful1H = nil, 0
 	if got := statistics(t, store, id, testTarget, later); !reflect.DeepEqual(got, initial) {
 		t.Fatal("pruning erased the inactive node or its lifetime statistics")
 	}

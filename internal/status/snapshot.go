@@ -47,19 +47,21 @@ type Summary struct {
 }
 
 type Node struct {
-	ID                string                 `json:"id"`
-	Name              string                 `json:"name"`
-	Transport         string                 `json:"transport"`
-	Security          string                 `json:"security"`
-	State             storage.Outcome        `json:"state"`
-	LastCheckedAt     *time.Time             `json:"last_checked_at"`
-	LastLatencyMS     *float64               `json:"last_latency_ms"`
-	AverageLatencyMS  *float64               `json:"average_latency_ms"`
-	Windows           Windows                `json:"windows"`
-	LifetimeSuccesses int64                  `json:"lifetime_successes"`
-	LifetimeFailures  int64                  `json:"lifetime_failures"`
-	LastErrorCategory *storage.ErrorCategory `json:"last_error_category"`
-	Stale             bool                   `json:"stale"`
+	ID                 string                 `json:"id"`
+	Name               string                 `json:"name"`
+	Transport          string                 `json:"transport"`
+	Security           string                 `json:"security"`
+	State              storage.Outcome        `json:"state"`
+	LastCheckedAt      *time.Time             `json:"last_checked_at"`
+	LastLatencyMS      *float64               `json:"last_latency_ms"`
+	AverageLatencyMS   *float64               `json:"average_latency_ms"`
+	AverageLatency1HMS *float64               `json:"average_latency_1h_ms"`
+	Successful1H       int64                  `json:"successful_1h"`
+	Windows            Windows                `json:"windows"`
+	LifetimeSuccesses  int64                  `json:"lifetime_successes"`
+	LifetimeFailures   int64                  `json:"lifetime_failures"`
+	LastErrorCategory  *storage.ErrorCategory `json:"last_error_category"`
+	Stale              bool                   `json:"stale"`
 }
 
 type Windows struct {
@@ -119,13 +121,17 @@ func snapshotNode(row storage.NodeStatistics, now time.Time, staleAfter time.Dur
 	stats := row.Statistics
 	node := Node{
 		ID: row.ID, Name: row.Name, Transport: row.Transport, Security: row.Security, State: Unknown,
-		AverageLatencyMS: optionalMilliseconds(stats.AverageLatency),
+		AverageLatencyMS: optionalMilliseconds(stats.AverageLatency), Successful1H: stats.Successful1H,
 		Windows: Windows{
 			Hour: Window{Valid: stats.Valid1H, FailurePercent: stats.Failure1H},
 			Day:  Window{Valid: stats.Valid24H, FailurePercent: stats.Failure24H},
 			Week: Window{Valid: stats.Valid7D, FailurePercent: stats.Failure7D},
 		},
 		LifetimeSuccesses: stats.Successes, LifetimeFailures: stats.Failures,
+	}
+	if stats.AverageLatency1HNS != nil {
+		average := *stats.AverageLatency1HNS / float64(time.Millisecond)
+		node.AverageLatency1HMS = &average
 	}
 	if last := stats.Last; last != nil {
 		node.State = last.Outcome

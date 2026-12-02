@@ -1,6 +1,6 @@
 import {
   availability, availabilityText, availabilityTone, defaultDirection, numberText,
-  refreshMS, reliability, scoreText, serializeRefresh, states, visibleNodes, weeklyMinimumChecks,
+  refreshMS, scoreText, serializeRefresh, snapshotRatings, states, visibleNodes, weeklyMinimumChecks,
 } from "./model.mjs";
 import { initializeSettings, nodeCopyButton } from "./settings.mjs";
 
@@ -15,6 +15,7 @@ const dateBrief = new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "2-d
 const dateFull = new Intl.DateTimeFormat("ru-RU", { dateStyle: "long", timeStyle: "medium" });
 const sort = { field: controls.sort.value, direction: defaultDirection(controls.sort.value) };
 let current;
+let ratings;
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -63,6 +64,7 @@ function renderFreshness(snapshot) {
 
 function renderSnapshot(snapshot) {
   current = snapshot;
+  ratings = snapshotRatings(snapshot.nodes);
   const summary = snapshot.summary;
   byID("total").textContent = numberText(summary.active);
   byID("successes").textContent = numberText(summary.success);
@@ -82,7 +84,7 @@ function renderRows() {
     transport: controls.transport.value,
     security: controls.security.value,
     state: controls.state.value,
-  }, sort);
+  }, sort, ratings);
   byID("result-count").textContent = rows.length < current.nodes.length ? `Показано ${rows.length} из ${current.nodes.length}` : "";
   if (!rows.length) {
     showEmpty(current.nodes.length ? "По заданным фильтрам ничего не найдено" : "В подписке нет активных узлов");
@@ -130,7 +132,7 @@ function renderRow(node) {
   lines.append(title, meta);
   content.append(dot, lines);
   cell.append(content);
-  row.append(cell, latencyCell(node.average_latency_ms));
+  row.append(cell, latencyCell(node.average_latency_1h_ms));
   for (const [period] of periods) row.append(availabilityCell(node.windows[period]));
   const checked = element("td", "checked-time");
   if (node.last_checked_at) {
@@ -160,14 +162,19 @@ function availabilityCell(window) {
 }
 
 function reliabilityCell(node) {
-  const { score, preliminary } = reliability(node);
+  const { base, score, penalty, preliminary, reference, reason } = ratings.get(node);
   const shown = scoreText(score);
   const cell = element("td", `number reliability${score === null ? " text-muted" : ""}`, shown);
-  const counts = periods.map(([key, label]) => `${label} — ${numberText(node.windows[key]?.valid ?? 0)}`);
+  const latency = node.average_latency_1h_ms;
   const detail = [
-    score === null ? "Нет оценки надёжности" : `Взвешенная доступность · ${shown} из 100 баллов`,
-    `Валидные проверки · ${counts.join(", ")}`,
+    `Базовая надёжность: ${scoreText(base)}`,
+    `Средняя задержка за час: ${Number.isFinite(latency) ? `${numberText(latency)} мс` : "—"}`,
+    `Успешных измерений: ${numberText(node.successful_1h)}`,
   ];
+  if (reference) detail.push(`Диапазон задержек: ${numberText(reference.min)}–${numberText(reference.max)} мс`);
+  if (penalty !== null) detail.push(`Штраф: ${penalty === 0 ? "0" : `−${numberText(penalty)}`}`);
+  detail.push(`Итоговый рейтинг: ${shown}`);
+  if (reason) detail.push(base === 100 ? `Недостаточно актуальных данных для оценки задержки. ${reason}` : reason);
   if (preliminary) {
     detail.push(`Предварительная оценка. Есть пустое окно или за 7 д меньше ${weeklyMinimumChecks} валидных проверок`);
     cell.append(element("span", "metric-count preliminary", "Предв."));
