@@ -103,11 +103,13 @@ jobs:
         include:
           - arch: amd64
             runner: ubuntu-24.04
+            previous_sha256: 3126908280fa56df503078406e12a18594724255c6aaac5a7b52264335a129ca
             legacy_sha256: bc9dc4992b4fa397ed80e6f3bfa651145af333cb37fcf85740faaa8d6c77a9ec
             xray_asset: Xray-linux-64.zip
             xray_sha256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
           - arch: arm64
             runner: ubuntu-24.04-arm
+            previous_sha256: af58ef84df0ee8a5b42e458e88d76ae8023b56d5f64b86afac92d5bf485d14b2
             legacy_sha256: 8d39ec00dcb41ba271f014454407d37cecb60b79265a61378fd8f223ce72a2dc
             xray_asset: Xray-linux-arm64-v8a.zip
             xray_sha256: 64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be
@@ -119,6 +121,7 @@ jobs:
       ARCH: ${{ matrix.arch }}
       XRAY_ASSET: ${{ matrix.xray_asset }}
       XRAY_SHA256: ${{ matrix.xray_sha256 }}
+      PREVIOUS_SHA256: ${{ matrix.previous_sha256 }}
       LEGACY_SHA256: ${{ matrix.legacy_sha256 }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
@@ -152,13 +155,19 @@ jobs:
           HOMEVPN_TEST_XRAY="$RUNNER_TEMP/xray" go test -count=1 ./...
       - name: Verify install, update, rollback and cold boot under systemd
         run: |
-          legacy_name="homevpn-monitor-v0.4.0-linux-$ARCH.tar.gz"
-          legacy_archive="$RUNNER_TEMP/$legacy_name"
-          curl --disable --fail --silent --show-error --location \
-            --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 90 --retry 2 \
-            --output "$legacy_archive" "https://github.com/osernovsky/HomeVPN-Monitor/releases/download/v0.4.0/$legacy_name"
-          printf '%s  %s\n' "$LEGACY_SHA256" "$legacy_archive" | sha256sum --check --strict
+          download_published() {
+            local version=$1 sha=$2 name
+            name="homevpn-monitor-$version-linux-$ARCH.tar.gz"
+            curl --disable --fail --silent --show-error --location \
+              --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 180 --retry 2 \
+              --output "$RUNNER_TEMP/$name" "https://github.com/osernovsky/HomeVPN-Monitor/releases/download/$version/$name"
+            printf '%s  %s\n' "$sha" "$RUNNER_TEMP/$name" | sha256sum --check --strict
+          }
+          download_published v0.4.0 "$LEGACY_SHA256"
+          download_published v0.4.1 "$PREVIOUS_SHA256"
+          version=$(cat internal/buildinfo/VERSION)
           go test -c -o "$RUNNER_TEMP/probe-integration.test" ./internal/probe
-          packaging/tests/systemd.sh "$RUNNER_TEMP/initial/homevpn-monitor-v0.4.1-linux-$ARCH.tar.gz" \
+          packaging/tests/systemd.sh "$RUNNER_TEMP/initial/homevpn-monitor-$version-linux-$ARCH.tar.gz" \
             "$RUNNER_TEMP"/update/*.tar.gz "$RUNNER_TEMP/xray" "$RUNNER_TEMP/probe-integration.test" \
-            "$legacy_archive" "$RUNNER_TEMP/initial/install-homevpn-v0.4.1.sh" "$RUNNER_TEMP/$XRAY_ASSET"
+            "$RUNNER_TEMP/homevpn-monitor-v0.4.0-linux-$ARCH.tar.gz" "$RUNNER_TEMP/initial/install-homevpn-$version.sh" \
+            "$RUNNER_TEMP/$XRAY_ASSET" "$RUNNER_TEMP/homevpn-monitor-v0.4.1-linux-$ARCH.tar.gz"

@@ -2,8 +2,8 @@
 # Run only on a disposable container host. The Ubuntu guest has no network.
 set -euo pipefail
 
-if [[ $# != 7 ]]; then
-    echo "Usage: $0 INITIAL_ARCHIVE UPDATE_ARCHIVE XRAY_BINARY PROBE_TEST_BINARY PUBLISHED_V040_ARCHIVE INSTALLER XRAY_ARCHIVE" >&2
+if [[ $# != 8 ]]; then
+    echo "Usage: $0 INITIAL_ARCHIVE UPDATE_ARCHIVE XRAY_BINARY PROBE_TEST_BINARY PUBLISHED_V040_ARCHIVE INSTALLER XRAY_ARCHIVE PUBLISHED_V041_ARCHIVE" >&2
     exit 2
 fi
 scripts=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -21,12 +21,13 @@ cleanup() {
     rm -rf -- "$scratch"
 }
 trap cleanup EXIT
-mkdir "$scratch"/{initial,update,published}
+mkdir "$scratch"/{initial,update,published,previous}
 tar -xf "$1" --strip-components=1 -C "$scratch/initial"
 tar -xf "$2" --strip-components=1 -C "$scratch/update"
 install -m 0755 "$3" "$scratch/xray"
 install -m 0755 "$4" "$scratch/probe-integration.test"
 tar -xf "$5" --strip-components=1 -C "$scratch/published"
+tar -xf "$8" --strip-components=1 -C "$scratch/previous"
 cp "$scripts"/{fixture,lifecycle,admin_security,installer}.py "$scratch/"
 install -m 0644 "$scripts/../install-archive.py" "$scratch/"
 install -m 0755 "$6" "$scratch/installer.sh"

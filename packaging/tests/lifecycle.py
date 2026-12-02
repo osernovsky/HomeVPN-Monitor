@@ -362,7 +362,8 @@ def prepare_https_fixture(listen="127.0.0.1:8080"):
 def install_and_exercise():
     first = ROOT / "initial"
     update = ROOT / "update"
-    assert release_id(first).startswith("v0.4.1-")
+    assert release_id(first).split("-", 1)[0] == release_id(update).split("-", 1)[0]
+    assert release_id(first) != release_id(update)
     assert not Path("/usr/bin/go").exists() and not Path("/usr/bin/node").exists()
     assert output("ps", "-p", "1", "-o", "comm=") == "systemd"
     run(first / "homevpn-admin", "install")

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from lifecycle import (
     CURRENT, DB, ENV, ROOT, STATE, TARGET, UNITS, confirm, observations, output,
-    prepare_https_fixture, release_id, request, run, settings, successes, wait_for,
+    prepare_https_fixture, release_id, request, run, settings, successes, valid_stats, wait_for,
 )
 
 INSTALLER = ROOT / "installer.sh"
@@ -105,33 +105,56 @@ def fresh():
 
 
 def update():
-    legacy = ROOT / "published"
-    assert release_id(legacy).startswith("v0.4.0-")
-    run(legacy / "homevpn-admin", "install")
+    previous = ROOT / "previous"
+    previous_id = release_id(previous)
+    assert previous_id == "v0.4.1-4b0bbc2aafa268769643f52d8872a9429a0c6c61"
+    run(previous / "homevpn-admin", "install")
     prepare_https_fixture()
     result = run("runuser", "-u", "homevpn", "--", "env", "SSL_CERT_FILE=/fixture/cert.pem",
                  CURRENT / "bin/homevpn-import", "-state-dir", STATE, "-xray", ROOT / "xray",
                  "-url-file", "-", input=TARGET + "/subscription\n", stdout=subprocess.PIPE)
     assert json.loads(result.stdout)["report"]["accepted"] == 1
     run("systemctl", "enable", "--now", *UNITS)
-    wait_for(lambda: successes() >= 1, "измерение опубликованной v0.4.0", 45)
-    before = observations()
+    wait_for(lambda: successes() >= 1, "измерение опубликованной v0.4.1", 45)
+    view = settings()
+    request("/api/settings/monitoring", {"revision": "", "interval_minutes": 1,
+            "parallelism": 2, "timeout_seconds": 10, "control_url": "", "vpn_url": ""}, view["csrf_token"])
+    wait_for(lambda: confirm(2), "подтверждены сохранённые настройки v0.4.1")
+    before = set(observations())
+    [(node_id, ok, failures, latency)] = valid_stats()
     initial_env = ENV.read_bytes()
+    saved = (STATE / "monitor-settings.json").read_bytes()
+    initial_subscription = settings()["subscription"]
     initial_xray = hashlib.sha256((ROOT / "xray").read_bytes()).digest()
+    assert "average_latency_1h_ms" not in json.loads(request("/api/snapshot"))["nodes"][0]
     assert "Найдены настройки или данные" in install(success=False)
     assert "Уберите --listen и --setup" in install("--update", "--listen", "127.0.0.1:8080", success=False)
-    assert "Прежние параметры запуска сохранены" in install("--update")
+    log = install("--update")
+    assert "Прежние параметры запуска сохранены" in log
+    backup = Path(next(line.removeprefix("Backup: ") for line in log.splitlines() if line.startswith("Backup: ")))
+    assert before <= set(observations(backup / DB.name))
+    assert (backup / "monitor-settings.json").read_bytes() == saved
     assert CURRENT.resolve().name == release_id(ROOT / "initial")
     assert ENV.read_bytes() == initial_env
+    assert (STATE / "monitor-settings.json").read_bytes() == saved
+    assert settings()["subscription"] == initial_subscription
     assert hashlib.sha256((ROOT / "xray").read_bytes()).digest() == initial_xray
     assert not XRAY.exists()
-    assert set(before) <= set(observations()) and len(observations()) > len(before)
-    assert confirm() and json.loads(request("/api/snapshot"))["summary"]["active"] == 1
+    upgraded = set(observations())
+    assert before < upgraded
+    [(same_id, later_ok, later_failures, later_latency)] = valid_stats()
+    assert same_id == node_id and later_ok > ok and later_failures >= failures and later_latency >= latency
+    node, = json.loads(request("/api/snapshot"))["nodes"]
+    assert confirm(2) and node["successful_1h"] > 0 and node["average_latency_1h_ms"] >= 0
     with sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True) as db:
         assert db.execute("PRAGMA user_version").fetchone() == (2,)
         assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
-    print("Быстрое обновление опубликованной v0.4.0 сохраняет Xray, конфигурацию и историю.", flush=True)
+    run(CURRENT / "homevpn-admin", "rollback", previous_id)
+    assert CURRENT.resolve().name == previous_id and confirm(2)
+    assert upgraded <= set(observations())
+    assert (STATE / "monitor-settings.json").read_bytes() == saved
+    print("Обновление и откат опубликованной v0.4.1 сохраняют SQLite, статистику, настройки, подписку и Xray.", flush=True)
 
 
 if __name__ == "__main__":

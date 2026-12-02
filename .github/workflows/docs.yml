@@ -21,7 +21,7 @@ jobs:
           $required = @(
             'README.md', 'AGENTS.md', 'ROADMAP.md', 'SECURITY.md', '.gitignore',
             'docs/SPECIFICATION.md', 'docs/ARCHITECTURE.md', 'docs/DEVELOPMENT.md',
-            'docs/INSTALL.md', 'docs/RELEASE-v0.4.0.md', 'docs/RELEASE-v0.4.1.md',
+            'docs/INSTALL.md', 'docs/RELEASE-v0.4.0.md', 'docs/RELEASE-v0.4.1.md', 'docs/RELEASE-v0.5.0.md',
             'docs/decisions/0001-programming-language.md',
             'docs/decisions/0002-project-license.md',
             'docs/decisions/0003-development-environment.md', 'LICENSE'
