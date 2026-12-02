@@ -250,7 +250,7 @@ def stage_release(source):
     owner = int(os.environ.get("SUDO_UID", "0"))
     trusted = (0, owner) if owner else (0,)
     with directory(source, owner=None, trusted_uids=trusted) as source_fd:
-        with file_in(source_fd, "BUILD", trusted, (0o600, 0o644)) as build:
+        with file_in(source_fd, "BUILD", frozenset(trusted), (0o600, 0o644)) as build:
             data = build.read(1025)
         destination = RELEASES / release_id(data)
         with directory(RELEASES) as releases_fd:
@@ -261,7 +261,7 @@ def stage_release(source):
             with tempfile.TemporaryDirectory(dir=RELEASES) as temporary:
                 staged = Path(temporary)
                 with directory(staged) as fd:
-                    copy_payload(source_fd, fd, PAYLOAD, trusted)
+                    copy_payload(source_fd, fd, PAYLOAD, frozenset(trusted))
                     os.fchmod(fd, 0o755)
                     os.fsync(fd)
                 with directory(staged) as fd, file_in(fd, "BUILD", modes=(0o644,)) as copied:

@@ -37,6 +37,7 @@ class MaintenanceTests(unittest.TestCase):
         self.outside.write_text("synthetic outside file")
         self.outside.chmod(0o600)
         self.outside_bytes = self.outside.read_bytes()
+        os.utime(self.outside, ns=(1, self.outside.stat().st_mtime_ns))
         self.outside_info = self.outside.stat()
         self.backup = module.BACKUPS / "input"
         self.backup.mkdir(mode=0o700)
@@ -138,6 +139,19 @@ class MaintenanceTests(unittest.TestCase):
             self.assertEqual(path.read_text(), NEW)
             path.unlink()
         self.assert_original()
+        self.assert_outside_unchanged()
+
+    def test_package_payload_accepts_valid_members_and_rejects_links(self):
+        src, dst = self.base / "package", self.base / "staged"
+        src.mkdir(mode=0o700)
+        dst.mkdir(mode=0o700)
+        self.private(src / "valid", NEW, ROOT)
+        (src / "invalid").symlink_to(self.outside)
+        with module.directory(src) as source, module.directory(dst) as target:
+            module.copy_payload(source, target, ["valid"], frozenset({0}))
+            with self.assertRaises(ValueError):
+                module.copy_payload(source, target, ["invalid"], frozenset({0}))
+        self.assertEqual((dst / "valid").read_text(), NEW)
         self.assert_outside_unchanged()
 
     def test_root_config_rejects_foreign_inode(self):
