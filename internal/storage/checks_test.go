@@ -98,6 +98,7 @@ func TestStatisticsWindowsRetentionAndRestart(t *testing.T) {
 	}
 	before.Failure1H, before.Failure24H, before.Failure7D = nil, nil, nil
 	before.Valid1H, before.Valid24H, before.Valid7D = 0, 0, 0
+	before.AverageLatency1HNS, before.Successful1H = nil, 0
 	if after := statistics(t, store, id, testTarget, later); !reflect.DeepEqual(after, before) {
 		t.Fatal("pruning all details should leave lifetime totals, average and last check intact")
 	}
@@ -130,6 +131,65 @@ func TestStatisticsKeepHTTPSGoalsSeparate(t *testing.T) {
 	checkPercentage(t, statistics(t, store, id, distinct, now).Failure1H, 100)
 	if stats := statistics(t, store, id, "https://target.example.invalid:8443/?q=b&q=a", now); stats.Total != 0 {
 		t.Fatal("a different port reused the previous target's statistics")
+	}
+}
+
+func TestHourlyLatencyMatchesStoreAndReader(t *testing.T) {
+	dir, store, id := fixtureStore(t)
+	now := fixtureTime()
+	for _, check := range []Check{
+		succeeded(now.Add(-time.Hour-time.Nanosecond), 9*time.Nanosecond),
+		succeeded(now.Add(-time.Hour), 0),
+		succeeded(now, time.Nanosecond),
+		succeeded(now.Add(time.Nanosecond), 7*time.Nanosecond),
+		failed(now),
+		{CheckedAt: now, Outcome: Infrastructure, ErrorCategory: CategoryXrayStart},
+		{CheckedAt: now, Outcome: Cancelled, ErrorCategory: CategoryCancelled},
+		{CheckedAt: now, Outcome: Skipped, ErrorCategory: CategoryControl},
+		{CheckedAt: now, Outcome: Unsupported, ErrorCategory: CategoryUnsupported},
+	} {
+		record(t, store, id, testTarget, check)
+	}
+	const alternateTarget = "https://target.example.invalid/alternate"
+	record(t, store, id, alternateTarget, failed(now))
+	if _, err := store.db.Exec(`
+		INSERT INTO subscriptions (name, source_url, revision) VALUES ('other', 'https://other.invalid/', 1);
+		INSERT INTO nodes (subscription_name, config_id, display_name, uri, transport, security, parser_supported, active)
+		SELECT 'other', config_id, display_name, uri, transport, security, parser_supported, active
+		FROM nodes WHERE subscription_name = ?
+	`, subscriptionName); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RecordCheck(t.Context(), "other", id, testTarget, succeeded(now, 10*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	got := statistics(t, store, id, testTarget, now)
+	if got.Successful1H != 2 || got.AverageLatency1HNS == nil || *got.AverageLatency1HNS != 0.5 {
+		t.Fatalf("hour window lost the inclusive boundaries or accepted foreign or invalid observations: %+v", got)
+	}
+	if got.Successes != 4 || got.SuccessfulLatencySum != 17*time.Nanosecond || *got.AverageLatency != 4*time.Nanosecond {
+		t.Fatal("hourly aggregation changed lifetime statistics")
+	}
+	if alternate := statistics(t, store, id, alternateTarget, now); alternate.Successful1H != 0 || alternate.AverageLatency1HNS != nil {
+		t.Fatal("a failure produced an hourly latency")
+	}
+	const zeroTarget = "https://target.example.invalid/zero"
+	record(t, store, id, zeroTarget, succeeded(now, 0))
+	zero := statistics(t, store, id, zeroTarget, now)
+	if zero.Successful1H != 1 || zero.AverageLatency1HNS == nil || *zero.AverageLatency1HNS != 0 {
+		t.Fatal("a measured zero latency was lost")
+	}
+	reader, err := OpenReader(t.Context(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { reader.Close() })
+	for range 2 {
+		nodes, err := reader.ActiveStatistics(t.Context(), subscriptionName, testTarget, now)
+		if err != nil || len(nodes) != 1 || !reflect.DeepEqual(nodes[0].Statistics, got) {
+			t.Fatalf("the batched reader disagrees with the single-node store: %+v, %v", nodes, err)
+		}
 	}
 }
 

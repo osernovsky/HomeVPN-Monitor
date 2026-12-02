@@ -29,19 +29,74 @@ export function reliability(node) {
 
   let weightedAvailability = 0;
   let totalWeight = 0;
+  let hasFailures = false;
   for (const [period, weight] of windowWeights) {
     const value = availability(node.windows?.[period]);
     if (value === null) continue;
     weightedAvailability += weight * value;
     totalWeight += weight;
+    hasFailures ||= node.windows[period].failure_percent > 0;
   }
   if (totalWeight === 0) return { score: null, preliminary: false };
 
-  // Renormalize the weights over the windows with actual observations.
+  // A positive failure rate can be too small to change the rounded double.
+  // Keep the result below 100 by one representable step in that case.
+  const weightedScore = weightedAvailability / totalWeight;
   return {
-    score: weightedAvailability / totalWeight,
+    score: hasFailures && weightedScore === 100 ? 100 - 2 ** -46 : weightedScore,
     preliminary: totalWeight < 100 || node.windows["7d"].valid < weeklyMinimumChecks,
   };
+}
+
+// Compute a single reference range before any UI filters or sorting.
+export function snapshotRatings(nodes) {
+  const bases = new Map(nodes.map(node => [node, reliability(node)]));
+  const eligible = new Set();
+  let min = Infinity;
+  let max = -Infinity;
+  for (const [node, base] of bases) {
+    const latency = node.average_latency_1h_ms;
+    if (base.score === 100 && !base.preliminary && node.state === "success" && !node.stale &&
+        Number.isFinite(latency) && latency >= 0 && node.successful_1h > 0) {
+      eligible.add(node);
+      min = Math.min(min, latency);
+      max = Math.max(max, latency);
+    }
+  }
+
+  const range = eligible.size ? { min, max } : null;
+  const ratings = new Map();
+  for (const [node, base] of bases) {
+    let score = null;
+    let penalty = null;
+    let reference = null;
+    let reason = null;
+    if (base.score === null) {
+      reason = "Нет оценки надёжности";
+    } else if (base.score < 100) {
+      penalty = 5;
+      score = Math.max(0, base.score - penalty);
+    } else if (!eligible.has(node)) {
+      penalty = 5;
+      score = 95;
+      if (base.preliminary) {
+        reason = "Оценка предварительная";
+      } else if (node.stale) {
+        reason = "Проверка устарела";
+      } else if (node.state !== "success") {
+        reason = "Последняя проверка неуспешна";
+      } else {
+        reason = "Нет часовой задержки";
+      }
+    } else {
+      reference = range;
+      const fraction = max > min ? (node.average_latency_1h_ms - min) / (max - min) : 0;
+      penalty = 5 * Math.min(1, Math.max(0, fraction));
+      score = 100 - penalty;
+    }
+    ratings.set(node, { base: base.score, score, penalty, preliminary: base.preliminary, reference, reason });
+  }
+  return ratings;
 }
 
 export function numberText(value) {
@@ -50,11 +105,14 @@ export function numberText(value) {
 
 export function scoreText(value) {
   const displayed = numberText(value);
-  return displayed === "100" && value < 100 ? "<100" : displayed;
+  if ((displayed === "95" && value < 95) || (displayed === "100" && value < 100)) return `<${displayed}`;
+  return displayed;
 }
 
 export function availabilityText(value) {
-  return Number.isFinite(value) ? `${scoreText(value)}%` : "—";
+  if (!Number.isFinite(value)) return "—";
+  const displayed = numberText(value);
+  return displayed === "100" && value < 100 ? "<100%" : `${displayed}%`;
 }
 
 export function availabilityTone(value) {
@@ -67,7 +125,7 @@ export function defaultDirection(field) {
   return field === "reliability" || windowWeights.has(field) ? "descending" : "ascending";
 }
 
-export function visibleNodes(nodes, filters, sort) {
+export function visibleNodes(nodes, filters, sort, ratings) {
   const query = filters.query.trim().toLocaleLowerCase("ru-RU");
   const matches = nodes.filter(node =>
     (!query || node.name.toLocaleLowerCase("ru-RU").includes(query)) &&
@@ -75,15 +133,14 @@ export function visibleNodes(nodes, filters, sort) {
     (!filters.security || node.security === filters.security) &&
     (!filters.state || node.state === filters.state)
   );
-  const scores = sort.field === "reliability" ? new Map(matches.map(node => [node, reliability(node)])) : null;
-  return matches.sort((a, b) => compare(a, b, sort, scores));
+  return matches.sort((a, b) => compare(a, b, sort, ratings));
 }
 
-function compare(a, b, sort, scores) {
+function compare(a, b, sort, ratings) {
   const direction = sort.direction === "descending" ? -1 : 1;
   const byName = names.compare(a.name, b.name) || names.compare(a.id, b.id);
   if (sort.field === "name") return direction * byName;
-  if (scores) return compareReliability(a, b, scores.get(a), scores.get(b), direction) || byName;
+  if (sort.field === "reliability") return compareReliability(a, b, ratings.get(a), ratings.get(b), direction) || byName;
   const left = sortValue(a, sort.field);
   const right = sortValue(b, sort.field);
   // Missing measurements stay at the end, independently of the sort direction.

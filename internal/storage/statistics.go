@@ -13,6 +13,8 @@ type Statistics struct {
 	SuccessfulLatencySum time.Duration
 	Last                 *Check
 	AverageLatency       *time.Duration
+	AverageLatency1HNS   *float64 // Fractional nanoseconds from SQLite AVG.
+	Successful1H         int64
 	Failure1H            *float64
 	Failure24H           *float64
 	Failure7D            *float64
@@ -28,6 +30,8 @@ type NodeStatistics struct {
 	Statistics                    Statistics
 }
 
+const successfulHour = `m.checked_at_ns >= ?1 AND m.outcome = 'success' AND m.latency_ns >= 0`
+
 const statisticsFields = `
 	COALESCE(n.config_id, ''), COALESCE(n.display_name, ''), COALESCE(n.transport, ''), COALESCE(n.security, ''),
 	COALESCE(s.total, 0), COALESCE(s.successes, 0), COALESCE(s.failures, 0),
@@ -36,7 +40,9 @@ const statisticsFields = `
 	COUNT(*) FILTER (WHERE m.checked_at_ns >= ?1 AND m.outcome = 'failure'),
 	COUNT(*) FILTER (WHERE m.checked_at_ns >= ?2),
 	COUNT(*) FILTER (WHERE m.checked_at_ns >= ?2 AND m.outcome = 'failure'),
-	COUNT(m.checked_at_ns), COUNT(*) FILTER (WHERE m.outcome = 'failure')`
+	COUNT(m.checked_at_ns), COUNT(*) FILTER (WHERE m.outcome = 'failure'),
+	AVG(m.latency_ns) FILTER (WHERE ` + successfulHour + `),
+	COUNT(*) FILTER (WHERE ` + successfulHour + `)`
 
 const statisticsJoins = `
 	LEFT JOIN check_series AS s ON s.subscription_name = n.subscription_name AND s.config_id = n.config_id AND s.https_target = ?5
@@ -126,11 +132,13 @@ func scanStatistics(row interface{ Scan(...any) error }) (NodeStatistics, error)
 	stats := &node.Statistics
 	var lastAt, lastLatency sql.NullInt64
 	var lastOutcome, lastCategory sql.NullString
+	var hourlyLatency sql.NullFloat64
 	var hourFailures, dayFailures, weekFailures int64
 	err := row.Scan(&node.ID, &node.Name, &node.Transport, &node.Security,
 		&stats.Total, &stats.Successes, &stats.Failures, &stats.SuccessfulLatencySum,
 		&lastAt, &lastOutcome, &lastLatency, &lastCategory,
-		&stats.Valid1H, &hourFailures, &stats.Valid24H, &dayFailures, &stats.Valid7D, &weekFailures)
+		&stats.Valid1H, &hourFailures, &stats.Valid24H, &dayFailures, &stats.Valid7D, &weekFailures,
+		&hourlyLatency, &stats.Successful1H)
 	if err != nil {
 		return NodeStatistics{}, err
 	}
@@ -151,6 +159,9 @@ func scanStatistics(row interface{ Scan(...any) error }) (NodeStatistics, error)
 	if stats.Successes != 0 {
 		average := stats.SuccessfulLatencySum / time.Duration(stats.Successes)
 		stats.AverageLatency = &average
+	}
+	if hourlyLatency.Valid {
+		stats.AverageLatency1HNS = &hourlyLatency.Float64
 	}
 	stats.Failure1H = failurePercentage(stats.Valid1H, hourFailures)
 	stats.Failure24H = failurePercentage(stats.Valid24H, dayFailures)

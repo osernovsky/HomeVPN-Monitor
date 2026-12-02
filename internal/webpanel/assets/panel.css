@@ -215,6 +215,7 @@ button.dialog-primary { background: #edf2f4; border-color: #cbd9df; }
   .reliability-col { width: 6.75rem; }
   th, td { padding-inline: 0.58rem; }
   thead .columns th, thead .groups .reliability-heading { padding-inline: 0.38rem; }
+  thead button[data-sort="average_latency_1h_ms"] { max-width: 100%; white-space: normal; line-height: 1.08; }
   thead .columns th[aria-sort] button::after { margin-left: 0.13rem; border-inline-width: 0.17rem; }
   thead .groups th.availability-group { text-align: left; padding-inline-start: 0.16rem; font-size: 0.75rem; letter-spacing: -0.025em; }
   tbody td { height: 3.65rem; }

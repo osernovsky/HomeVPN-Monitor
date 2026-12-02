@@ -61,7 +61,7 @@
         <div class="sort-controls">
           <label>Сортировка<span class="select"><select id="sort">
             <option value="reliability">Надёжность</option><option value="name">По названию</option>
-            <option value="average_latency_ms">Средняя задержка</option><option value="1h">Доступность · 1 ч</option>
+            <option value="average_latency_1h_ms">Средняя задержка за час</option><option value="1h">Доступность · 1 ч</option>
             <option value="24h">Доступность · 24 ч</option><option value="7d">Доступность · 7 д</option>
           </select></span></label>
           <button id="direction" type="button" class="direction" aria-label="Изменить направление сортировки">Убыв.</button>
@@ -86,7 +86,7 @@
               <th scope="col" rowspan="2" class="number reliability-heading" aria-sort="descending"><button type="button" data-sort="reliability">Надёжность</button></th>
             </tr>
             <tr class="columns">
-              <th scope="col"><button type="button" data-sort="average_latency_ms">Сред., мс</button></th>
+              <th scope="col"><button type="button" data-sort="average_latency_1h_ms">Сред. 1ч, мс</button></th>
               <th scope="col"><button type="button" data-sort="1h">1 ч</button></th>
               <th scope="col"><button type="button" data-sort="24h">24 ч</button></th>
               <th scope="col"><button type="button" data-sort="7d">7 д</button></th>
