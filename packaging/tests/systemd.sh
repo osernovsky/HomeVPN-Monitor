@@ -56,6 +56,12 @@ start_guest() {
     docker exec "$container" chown -R root:root /fixture
     docker exec "$container" chmod 0755 /fixture
 }
+for mode in fresh update; do
+    start_guest
+    docker exec "$container" python3 /fixture/installer.py "$mode"
+    docker rm -f "$container" >/dev/null
+    container=
+done
 start_guest
 docker exec "$container" python3 /fixture/admin_security.py
 docker exec "$container" python3 /fixture/lifecycle.py exercise
@@ -63,10 +69,3 @@ docker stop --time 45 "$container"
 docker start "$container"
 wait_for_systemd
 docker exec "$container" python3 /fixture/lifecycle.py after-boot
-
-for mode in fresh update; do
-    docker rm -f "$container" >/dev/null
-    container=
-    start_guest
-    docker exec "$container" python3 /fixture/installer.py "$mode"
-done

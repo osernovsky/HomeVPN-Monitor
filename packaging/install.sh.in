@@ -115,7 +115,7 @@ fetch() {
     if [[ -n $archive_dir ]]; then
         [[ -f $archive_dir/$asset && ! -L $archive_dir/$asset ]] ||
             die "В указанном каталоге отсутствует обычный файл $asset."
-        runuser -u nobody -- cat -- "$archive_dir/$asset" > "$target" ||
+        prepare copy "$archive_dir/$asset" > "$target" ||
             die "Не удалось прочитать $asset от непривилегированного пользователя."
     else
         local response="$work/$asset.download"
@@ -134,7 +134,9 @@ fetch() {
         die "SHA-256 файла $asset не совпадает с закреплённой суммой."
 }
 prepare() {
-    python3 -I - "$@" <<'PY'
+    local -a runner=()
+    if [[ $1 == copy ]]; then runner=(runuser -u nobody --); fi
+    "${runner[@]}" python3 -I - "$@" <<'PY'
 @ARCHIVE_VALIDATOR@
 PY
 }

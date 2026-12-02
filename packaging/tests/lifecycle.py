@@ -356,6 +356,7 @@ def prepare_https_fixture(listen="127.0.0.1:8080"):
     run("systemctl", "start", "homevpn-fixture.service")
     wait_for(lambda: output("curl", "-fsS", "--cacert", ROOT / "cert.pem", TARGET + "/subscription"),
              "synthetic HTTPS source")
+    return config
 
 
 def install_and_exercise():
@@ -372,7 +373,7 @@ def install_and_exercise():
         "HomeVPN Monitor " + release_id(first).replace("-", " (", 1) + ")"
     )
 
-    prepare_https_fixture()
+    config = prepare_https_fixture()
     run("systemctl", "start", UNITS[1])
     wait_for(settings, "панель до первого импорта")
     assert "ожидает первого импорта" in output(update / "homevpn-admin", "update")

@@ -1,6 +1,7 @@
 """Проверки, встраиваемые в быстрый установщик."""
 import http.client
 import ipaddress
+import os
 import re
 import shutil
 import stat
@@ -12,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 LIMIT = 256 << 20
+TAR_TYPES = {tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE}
 BINS = {"homevpn-import", "homevpn-monitor", "homevpn-status", "homevpn-watch", "homevpn-web"}
 UNITS = {"homevpn-watch.service", "homevpn-web.service"}
 FILES = {"BUILD", "homevpn-admin", "homevpn.env", "INSTALL.md", "RELEASE.md", "LICENSE", "DEPENDENCIES"}
@@ -36,6 +38,25 @@ def elf(stream, arch):
             and int.from_bytes(header[18:20], "little") == machine)
 
 
+def copy_archive(path):
+    # Локальный каталог может быть доступен другим пользователям. Читаем
+    # ограниченный объём из обычного файла, открытого без перехода по ссылке.
+    def open_regular(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+
+    with open(path, "rb", opener=open_regular) as source:
+        metadata = os.fstat(source.fileno())
+        require(stat.S_ISREG(metadata.st_mode) and metadata.st_size <= LIMIT)
+        remaining = LIMIT
+        while remaining:
+            block = source.read(min(remaining, 1 << 20))
+            if not block:
+                return
+            sys.stdout.buffer.write(block)
+            remaining -= len(block)
+        require(not source.read(1))
+
+
 def app(source, output, version, commit, arch):
     root = Path(output)
     with tarfile.open(source, "r:gz") as archive:
@@ -43,7 +64,7 @@ def app(source, output, version, commit, arch):
         total = 0
         for member in archive:
             parts = member_path(member.name)
-            require(parts[0] == root.name and (member.isdir() or member.isreg()))
+            require(parts[0] == root.name and member.type in TAR_TYPES and member.sparse is None)
             rel = parts[1:]
             require(rel not in members and len(members) < 2048)
             total += member.size
@@ -153,7 +174,7 @@ def web(address):
 
 if __name__ == "__main__":
     try:
-        {"app": app, "xray": xray, "listen": listen, "trusted": trusted, "set-listen": set_listen,
+        {"app": app, "xray": xray, "copy": copy_archive, "listen": listen, "trusted": trusted, "set-listen": set_listen,
          "web": web}[sys.argv[1]](*sys.argv[2:])
     except (ValueError, KeyError, TypeError, OSError, tarfile.TarError, zipfile.BadZipFile):
         sys.exit(1)

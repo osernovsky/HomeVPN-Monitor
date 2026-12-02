@@ -55,7 +55,10 @@
   done
   # Проверяем именно загруженный скрипт, имя из .sha256 служит только для сверки.
   read -r digest name extra < "$script.sha256"
-  [ "$name" = "$script" ] && [ -z "$extra" ]
+  if [ "$name" != "$script" ] || [ -n "$extra" ]; then
+    printf '%s\n' 'Файл SHA-256 не соответствует установщику v0.4.1.'
+    exit 1
+  fi
   printf '%s  %s\n' "$digest" "$script" | sha256sum --check --strict
   bash "$script" --listen 127.0.0.1:8080
 )

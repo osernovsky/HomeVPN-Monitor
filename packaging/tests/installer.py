@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -126,6 +127,10 @@ def update():
     assert not XRAY.exists()
     assert set(before) <= set(observations()) and len(observations()) > len(before)
     assert confirm() and json.loads(request("/api/snapshot"))["summary"]["active"] == 1
+    with sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True) as db:
+        assert db.execute("PRAGMA user_version").fetchone() == (2,)
+        assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
     print("Быстрое обновление опубликованной v0.4.0 сохраняет Xray, конфигурацию и историю.", flush=True)
 
 
