@@ -27,7 +27,7 @@ tar -xf "$2" --strip-components=1 -C "$scratch/update"
 install -m 0755 "$3" "$scratch/xray"
 cp "$scripts"/{fixture,lifecycle,admin_security}.py "$scratch/"
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Synthetic loopback' \
-    -addext 'subjectAltName=IP:11.0.0.2' -keyout "$scratch/key.pem" -out "$scratch/cert.pem"
+    -addext 'subjectAltName=IP:11.0.0.2,DNS:node.fixture.invalid' -keyout "$scratch/key.pem" -out "$scratch/cert.pem"
 chmod 0755 "$scratch"
 chmod 0644 "$scratch/cert.pem"
 docker build --tag homevpn-ubuntu-systemd --file "$scripts/Dockerfile" "$scripts"
