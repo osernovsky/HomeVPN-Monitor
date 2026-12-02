@@ -131,11 +131,22 @@ def exercise_hardening():
     run("systemd-analyze", "verify", *UNITS)
     run("systemd-analyze", "security", "--no-pager", *UNITS)
 
-    # Те же ограничения применяются к полному набору транспортов Xray в госте без внешней сети.
-    run("systemd-run", "--wait", "--collect", "--pipe", "--uid=homevpn", "--gid=homevpn",
-        "--setenv=HOMEVPN_TEST_XRAY=/fixture/xray",
-        *(f"--property={name}={enabled}" for name, _, enabled in HARDENING),
-        ROOT / "probe-integration.test", "-test.v", "-test.run=^TestXrayPinnedTransports$")
+    # Статический oneshot запускается через PID 1 даже в госте без системной D-Bus шины.
+    unit = "homevpn-fixture-probes.service"
+    profile = Path("/etc/systemd/system") / unit
+    profile.write_text("\n".join([
+        "[Unit]", "Description=Синтетические проверки транспортов Xray",
+        "[Service]", "Type=oneshot", "User=homevpn", "Group=homevpn", "NoNewPrivileges=yes",
+        "Environment=HOMEVPN_TEST_XRAY=/fixture/xray",
+        *(f"{name}={enabled}" for name, _, enabled in HARDENING),
+        f"ExecStart={ROOT / 'probe-integration.test'} -test.v -test.run=TestXray(Probe|PinnedTransports)",
+    ]) + "\n")
+    profile.chmod(0o644)
+    run("systemctl", "daemon-reload")
+    try:
+        run("systemctl", "start", unit)
+    finally:
+        run("journalctl", "--no-pager", "-u", unit, "-o", "cat")
 
 
 @contextlib.contextmanager
