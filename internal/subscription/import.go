@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/outbound"
 )
 
 const (
@@ -26,18 +28,20 @@ type Error string
 func (e Error) Error() string { return string(e) }
 
 const (
-	ErrURL       Error = "invalid_url"
-	ErrTimeout   Error = "timeout"
-	ErrCancelled Error = "cancelled"
-	ErrTLS       Error = "tls"
-	ErrNetwork   Error = "network"
-	ErrRedirect  Error = "redirect"
-	ErrHTTP      Error = "http_status"
-	ErrTooLarge  Error = "response_too_large"
-	ErrFormat    Error = "invalid_format"
-	ErrEmpty     Error = "empty_response"
-	ErrInvalid   Error = "invalid_entries"
-	ErrNoUsable  Error = "no_usable_vless"
+	ErrURL               Error = "invalid_url"
+	ErrTimeout           Error = "timeout"
+	ErrCancelled         Error = "cancelled"
+	ErrTLS               Error = "tls"
+	ErrNetwork           Error = "network"
+	ErrRedirect          Error = "redirect"
+	ErrHTTP              Error = "http_status"
+	ErrTooLarge          Error = "response_too_large"
+	ErrFormat            Error = "invalid_format"
+	ErrEmpty             Error = "empty_response"
+	ErrInvalid           Error = "invalid_entries"
+	ErrNoUsable          Error = "no_usable_vless"
+	ErrAddressBlocked    Error = "address_blocked"
+	ErrAddressUnresolved Error = "address_unresolved"
 )
 
 type Importer struct {
@@ -45,6 +49,7 @@ type Importer struct {
 	timeout  time.Duration
 	maxBytes int64
 	resolve  CompatibilityResolver
+	policy   outbound.Policy
 }
 
 func NewImporter() *Importer {
@@ -58,7 +63,9 @@ func NewImporterWithRoots(roots *x509.CertPool) *Importer {
 }
 
 func newImporter(roots *x509.CertPool, timeout time.Duration, maxBytes int64) *Importer {
+	policy := outbound.Policy{}
 	transport := &http.Transport{
+		DialContext:       policy.DialContext,
 		TLSClientConfig:   &tls.Config{RootCAs: roots},
 		ForceAttemptHTTP2: true,
 		DisableKeepAlives: true,
@@ -67,7 +74,20 @@ func newImporter(roots *x509.CertPool, timeout time.Duration, maxBytes int64) *I
 		client:   &http.Client{Transport: transport, CheckRedirect: checkRedirect},
 		timeout:  timeout,
 		maxBytes: maxBytes,
+		policy:   policy,
 	}
+}
+
+// WithAddressPolicy selects an explicit connection policy for an isolated fixture.
+func (i *Importer) WithAddressPolicy(policy outbound.Policy) *Importer {
+	copy := *i
+	copy.policy = policy
+	transport := i.client.Transport.(*http.Transport).Clone()
+	transport.DialContext = policy.DialContext
+	client := *i.client
+	client.Transport = transport
+	copy.client = &client
+	return &copy
 }
 
 // Refresh keeps previous intact on any error. A caller can apply the proposed
@@ -86,7 +106,7 @@ func (i *Importer) Refresh(ctx context.Context, source string, previous Snapshot
 	if err := ctx.Err(); err != nil {
 		return result, fetchError(err)
 	}
-	qualified, err := i.Qualify(ctx, nodes)
+	qualified, err := i.qualify(ctx, nodes, true)
 	if err != nil {
 		return result, err
 	}
@@ -170,6 +190,8 @@ func fetchError(err error) error {
 	var tlsRecord tls.RecordHeaderError
 	var netErr net.Error
 	switch {
+	case errors.Is(err, outbound.ErrBlocked), errors.Is(err, outbound.ErrUnresolved):
+		return policyError(err)
 	case errors.Is(err, ErrRedirect):
 		return ErrRedirect
 	case errors.Is(err, context.Canceled):
@@ -180,5 +202,16 @@ func fetchError(err error) error {
 		return ErrTLS
 	default:
 		return ErrNetwork
+	}
+}
+
+func policyError(err error) Error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return ErrCancelled
+	case errors.Is(err, outbound.ErrBlocked):
+		return ErrAddressBlocked
+	default:
+		return ErrAddressUnresolved
 	}
 }

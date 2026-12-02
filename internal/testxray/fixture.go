@@ -8,6 +8,7 @@ import (
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/subscription"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testnet"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
@@ -29,5 +30,5 @@ func (e Engine) Resolve(context.Context) (subscription.Compatibility, error) {
 }
 
 func Importer(roots *x509.CertPool) *subscription.Importer {
-	return subscription.NewImporterWithRoots(roots).WithCompatibility(Engine{}.Resolve)
+	return subscription.NewImporterWithRoots(roots).WithAddressPolicy(testnet.Policy()).WithCompatibility(Engine{}.Resolve)
 }

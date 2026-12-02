@@ -24,21 +24,23 @@ const (
 type ErrorCategory string
 
 const (
-	CategoryTimeout      ErrorCategory = "timeout"
-	CategoryHTTPSRequest ErrorCategory = "https_request"
-	CategoryHTTPStatus   ErrorCategory = "http_status"
-	CategoryTLS          ErrorCategory = "tls"
-	CategoryNetwork      ErrorCategory = "network"
-	CategoryUnsupported  ErrorCategory = "unsupported_vless"
-	CategoryXrayConfig   ErrorCategory = "xray_config"
-	CategorySkipped      ErrorCategory = "skipped"
-	CategoryCancelled    ErrorCategory = "cancelled"
-	CategoryControl      ErrorCategory = "control_failed"
-	CategorySetup        ErrorCategory = "setup"
-	CategoryXrayStart    ErrorCategory = "xray_start"
-	CategoryXrayMissing  ErrorCategory = "xray_missing"
-	CategoryXrayValidate ErrorCategory = "xray_validation"
-	CategoryCleanup      ErrorCategory = "cleanup"
+	CategoryTimeout           ErrorCategory = "timeout"
+	CategoryHTTPSRequest      ErrorCategory = "https_request"
+	CategoryHTTPStatus        ErrorCategory = "http_status"
+	CategoryTLS               ErrorCategory = "tls"
+	CategoryNetwork           ErrorCategory = "network"
+	CategoryUnsupported       ErrorCategory = "unsupported_vless"
+	CategoryXrayConfig        ErrorCategory = "xray_config"
+	CategorySkipped           ErrorCategory = "skipped"
+	CategoryCancelled         ErrorCategory = "cancelled"
+	CategoryControl           ErrorCategory = "control_failed"
+	CategorySetup             ErrorCategory = "setup"
+	CategoryXrayStart         ErrorCategory = "xray_start"
+	CategoryXrayMissing       ErrorCategory = "xray_missing"
+	CategoryXrayValidate      ErrorCategory = "xray_validation"
+	CategoryCleanup           ErrorCategory = "cleanup"
+	CategoryAddressBlocked    ErrorCategory = "address_blocked"
+	CategoryAddressUnresolved ErrorCategory = "address_unresolved"
 )
 
 type Check struct {
@@ -70,7 +72,7 @@ func (c Check) valid() bool {
 	case Infrastructure:
 		switch c.ErrorCategory {
 		case CategoryControl, CategorySetup, CategoryXrayStart, CategoryXrayConfig,
-			CategoryXrayMissing, CategoryXrayValidate, CategoryCleanup, CategoryTimeout:
+			CategoryXrayMissing, CategoryXrayValidate, CategoryCleanup, CategoryTimeout, CategoryAddressBlocked, CategoryAddressUnresolved:
 			return true
 		}
 	}

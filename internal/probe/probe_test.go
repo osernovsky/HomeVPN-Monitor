@@ -3,7 +3,8 @@ package probe
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/osernovsky/HomeVPN-Monitor/internal/privateinput"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testnet"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
@@ -299,7 +301,7 @@ func testYouTubeRedirects(t *testing.T, binary string) {
 
 func youtubeCertificate(t *testing.T) tls.Certificate {
 	t.Helper()
-	public, private, err := ed25519.GenerateKey(rand.Reader)
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,9 +309,10 @@ func youtubeCertificate(t *testing.T) tls.Certificate {
 	cert := x509.Certificate{
 		SerialNumber: big.NewInt(1), DNSNames: []string{"youtube.com", "www.youtube.com"},
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign, IsCA: true, BasicConstraintsValid: true,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, &cert, &cert, public, private)
+	der, err := x509.CreateCertificate(rand.Reader, &cert, &cert, &private.PublicKey, private)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +321,16 @@ func youtubeCertificate(t *testing.T) tls.Certificate {
 
 func startSyntheticServer(t *testing.T, binary, network, redirect string) int {
 	t.Helper()
+	return startSyntheticTransport(t, binary, map[string]any{"network": network, "security": "none"}, redirect)
+}
+
+func startSyntheticTransport(t *testing.T, binary string, stream map[string]any, redirect string) int {
+	t.Helper()
 	port, err := freeLoopbackPort()
+	if err != nil {
+		t.Fatal(err)
+	}
+	streamJSON, err := json.Marshal(stream)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,12 +339,12 @@ func startSyntheticServer(t *testing.T, binary, network, redirect string) int {
 		"log":{"loglevel":"none","access":"none","error":"none"},
 		"inbounds":[{"listen":"127.0.0.1","port":%d,"protocol":"vless",
 			"settings":{"decryption":"none","clients":[{"id":%q}]},
-			"streamSettings":{"network":%q,"security":"none"}}],
+			"streamSettings":%s}],
 		"outbounds":[{"protocol":"freedom","settings":{"redirect":%q,"finalRules":[
 			{"action":"allow","network":"tcp","ip":["127.0.0.1/32"]},
 			{"action":"block"}
 		]}}]
-	}`, port, syntheticID, network, redirect)
+	}`, port, syntheticID, streamJSON, redirect)
 	path := writeFixture(t, t.TempDir(), "server.json", config, 0o600)
 	process, code := startXray(t.Context(), binary, path)
 	if code != OK {
@@ -413,7 +425,7 @@ type probeOptions struct {
 func runSyntheticProbe(ctx context.Context, opts probeOptions) Result {
 	checkCtx, cancel := context.WithTimeout(ctx, opts.timeout)
 	defer cancel()
-	return (Engine{Binary: opts.xray, Roots: opts.roots}).VPN(checkCtx, opts.outbound, opts.target, opts.redirect)
+	return (Engine{Binary: opts.xray, Roots: opts.roots, Policy: testnet.Policy()}).VPN(checkCtx, opts.outbound, opts.target, opts.redirect)
 }
 
 func assertResult(t *testing.T, result Result, category Code) {

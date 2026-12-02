@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/osernovsky/HomeVPN-Monitor/internal/outbound"
 	"time"
 )
 
@@ -63,6 +65,8 @@ func requestError(ctx context.Context, err error) Code {
 	var record tls.RecordHeaderError
 	var alert tls.AlertError
 	switch {
+	case errors.Is(err, outbound.ErrBlocked), errors.Is(err, outbound.ErrUnresolved):
+		return addressError(err)
 	case ctx.Err() == context.Canceled, errors.Is(err, context.Canceled):
 		return Cancelled
 	case ctx.Err() == context.DeadlineExceeded, errors.Is(err, context.DeadlineExceeded), errors.As(err, &networkError) && networkError.Timeout():
@@ -92,5 +96,16 @@ func redirectStatus(status int) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+func addressError(err error) Code {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return Cancelled
+	case errors.Is(err, outbound.ErrBlocked):
+		return AddressBlocked
+	default:
+		return AddressUnresolved
 	}
 }

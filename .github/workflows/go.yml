@@ -20,7 +20,7 @@ jobs:
     env:
       GOTOOLCHAIN: local
       CGO_ENABLED: '0'
-      XRAY_TEST_PATTERN: '^Test(XrayProbe|XrayAcceptsGeneratedVLESSConfigs|XraySubscriptionCompatibility)$'
+      XRAY_TEST_PATTERN: '^Test(XrayProbe|XrayPinnedTransports|XrayAcceptsGeneratedVLESSConfigs|XraySubscriptionCompatibility)$'
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
@@ -73,7 +73,7 @@ jobs:
           go test -count=1 -v -run "$XRAY_TEST_PATTERN" ./... | tee "$test_log"
 
           # go test can succeed when its selection is empty or a test skips.
-          for test_name in TestXrayProbe TestXrayAcceptsGeneratedVLESSConfigs TestXraySubscriptionCompatibility; do
+          for test_name in TestXrayProbe TestXrayPinnedTransports TestXrayAcceptsGeneratedVLESSConfigs TestXraySubscriptionCompatibility; do
             if ! grep -q "^--- PASS: $test_name (" "$test_log"; then
               printf '::error::%s did not report a pass\n' "$test_name"
               exit 1
