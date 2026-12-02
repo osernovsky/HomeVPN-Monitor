@@ -171,18 +171,29 @@ def separate_watcher():
     config = state / "monitor-settings.json"
     os.chown(config, user.pw_uid, user.pw_gid)
     config.chmod(0o600)
+    independent_db = state / DB.name
+    with contextlib.closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as source, \
+            contextlib.closing(sqlite3.connect(independent_db)) as target:
+        source.backup(target)
+    os.chown(independent_db, user.pw_uid, user.pw_gid)
+    independent_db.chmod(0o600)
     env = {**os.environ, "SSL_CERT_FILE": str(ROOT / "cert.pem")}
     watcher = subprocess.Popen([CURRENT / "bin/homevpn-watch", "-state-dir", state,
-                                "-xray", ROOT / "xray"], env=env, stdout=subprocess.DEVNULL,
+                                "-xray", ROOT / "xray"], env=env, stdout=subprocess.PIPE, text=True,
                                user=user.pw_uid, group=user.pw_gid, extra_groups=[])
+
+    def listening():
+        if watcher.poll() is not None:
+            raise RuntimeError("Независимый синтетический планировщик завершился: " + watcher.stdout.read())
+        return (state / "watch.sock").is_socket()
+
     try:
-        wait_for(lambda: watcher.poll() is None and (state / "watch.sock").is_socket(),
-                 "независимый тестовый планировщик")
+        wait_for(listening, "независимый тестовый планировщик")
         yield watcher
         assert watcher.poll() is None and (state / "watch.sock").is_socket()
     finally:
         watcher.terminate()
-        watcher.wait(timeout=15)
+        watcher.communicate(timeout=15)
 
 
 def unit_pid(unit):
