@@ -789,18 +789,19 @@ def change_release(previous, release, *, normalize=False):
         print(release.name)
         return
     active = active_services()
+    had_database = (STATE / DATABASE).is_file()
     switched = False
     try:
         stop_services()
         legacy = normalize if release.name == LEGACY_ADDRESS_RELEASE else None
-        backup_state(previous, legacy_normalize=legacy, require_database=False)
+        backup_state(previous, legacy_normalize=legacy, require_database=had_database)
         switched = True
         activate(release)
         start_and_check(active, release)
     except BaseException:
         if switched:
             stop_services()
-            backup_state(release)
+            backup_state(release, require_database=had_database)
             require_compatible_rollback(previous, False)
             activate(previous)
         start_services(active)
