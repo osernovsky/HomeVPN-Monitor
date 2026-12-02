@@ -1,6 +1,10 @@
 """Assertions for a disposable systemd container with preloaded release archives."""
 import contextlib
 import json
+import os
+import pwd
+import runpy
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -18,6 +22,14 @@ WEB = "http://127.0.0.1:18080"
 TARGET = "https://11.0.0.2:19080"
 HOSTS = Path("/etc/hosts")
 NODE = "node.fixture.invalid"
+HARDENING = (
+    ("ProtectSystem", "no", "strict"),
+    ("ProtectHome", "no", "yes"),
+    ("PrivateTmp", "no", "yes"),
+    ("ProtectKernelTunables", "no", "yes"),
+    ("ProtectControlGroups", "no", "yes"),
+    ("RestrictAddressFamilies", "", "AF_UNIX AF_INET AF_INET6 AF_NETLINK"),
+)
 
 
 def run(*args, **kwargs):
@@ -92,6 +104,62 @@ def check_changed_resolution():
         HOSTS.write_text(hosts)
 
 
+def exercise_hardening():
+    # Каждый шаг запускает оба настоящих сервиса и ждёт новые данные SQLite.
+    paths = [Path("/etc/systemd/system") / (unit + ".d") / "isolation.conf" for unit in UNITS]
+    for count in range(1, len(HARDENING) + 1):
+        variant = ["[Service]"]
+        for index, (name, disabled, enabled) in enumerate(HARDENING):
+            if name == "RestrictAddressFamilies":
+                variant.append(f"{name}=")
+            if value := enabled if index < count else disabled:
+                variant.append(f"{name}={value}")
+        for path in paths:
+            path.write_text("\n".join(variant) + "\n")
+        run("systemctl", "daemon-reload")
+        before = successes()
+        run("systemctl", "restart", *UNITS)
+        wait_for(confirm, "подтверждение настроек после включения изоляции")
+        wait_for(lambda: successes() > before, "новое измерение при поэтапном включении изоляции", 40)
+        assert json.loads(request("/api/snapshot"))["summary"]["active"] == 1
+        print("Проверено в systemd:", HARDENING[count - 1][0], flush=True)
+    for path in paths:
+        path.unlink()
+    run("systemctl", "daemon-reload")
+    run("systemd-analyze", "verify", *UNITS)
+    run("systemd-analyze", "security", "--no-pager", *UNITS)
+
+    # Те же ограничения применяются к полному набору транспортов Xray в госте без внешней сети.
+    run("systemd-run", "--wait", "--collect", "--pipe", "--uid=homevpn", "--gid=homevpn",
+        "--setenv=HOMEVPN_TEST_XRAY=/fixture/xray",
+        *(f"--property={name}={enabled}" for name, _, enabled in HARDENING),
+        ROOT / "probe-integration.test", "-test.v", "-test.run=^TestXrayPinnedTransports$")
+
+
+@contextlib.contextmanager
+def separate_watcher():
+    state = STATE.with_name("homevpn-isolated-fixture")
+    state.mkdir(mode=0o700)
+    user = pwd.getpwnam("homevpn")
+    os.chown(state, user.pw_uid, user.pw_gid)
+    shutil.copyfile(STATE / "monitor-settings.json", state / "monitor-settings.json")
+    config = state / "monitor-settings.json"
+    os.chown(config, user.pw_uid, user.pw_gid)
+    config.chmod(0o600)
+    env = {**os.environ, "SSL_CERT_FILE": str(ROOT / "cert.pem")}
+    watcher = subprocess.Popen([CURRENT / "bin/homevpn-watch", "-state-dir", state,
+                                "-xray", ROOT / "xray"], env=env, stdout=subprocess.DEVNULL,
+                               user=user.pw_uid, group=user.pw_gid, extra_groups=[])
+    try:
+        wait_for(lambda: watcher.poll() is None and (state / "watch.sock").is_socket(),
+                 "независимый тестовый планировщик")
+        yield watcher
+        assert watcher.poll() is None and (state / "watch.sock").is_socket()
+    finally:
+        watcher.terminate()
+        watcher.wait(timeout=15)
+
+
 def unit_pid(unit):
     return int(output("systemctl", "show", unit, "--property=MainPID", "--value"))
 
@@ -104,6 +172,89 @@ def confirm(expected=1):
 def release_id(directory):
     version, commit, _ = (directory / "BUILD").read_text().splitlines()
     return f"{version}-{commit}"
+
+
+def exercise_late_failure(first, update):
+    admin = runpy.run_path(str(first / "homevpn-admin"))["change_release"].__globals__
+    original = admin["start_and_check"]
+    before = set(observations())
+    new_rows = set()
+
+    def fail_after_readiness(active, release):
+        original(active, release)
+        new_rows.update(set(observations()) - before)
+        assert new_rows
+        raise ValueError("синтетический поздний сбой после записи")
+
+    admin["start_and_check"] = fail_after_readiness
+    try:
+        try:
+            admin["change_release"](CURRENT.resolve(), admin["stage_release"](update))
+        except ValueError as error:
+            assert "синтетический поздний сбой" in str(error), error
+        else:
+            raise AssertionError("ожидался поздний сбой")
+    finally:
+        admin["start_and_check"] = original
+    assert CURRENT.resolve().name == release_id(first)
+    assert before | new_rows <= set(observations())
+    backups = Path("/var/backups/homevpn-monitor")
+    preserved = [path for path in backups.iterdir()
+                 if path.is_dir() and (path / "release").is_file()
+                 and (path / "release").read_text().strip() == release_id(update)]
+    assert any(new_rows <= set(observations(path / DB.name)) for path in preserved)
+    wait_for(lambda: confirm(2), "подтверждение после автоматического возврата бинарников")
+
+
+def exercise_published_rollback(first):
+    published = ROOT / "published"
+    identifier = release_id(published)
+    assert identifier == "v0.4.0-449fb2455a0b35f129d3a46504956b2e7e5e2234"
+    api = runpy.run_path(str(first / "homevpn-admin"))
+    api["stage_release"](published)
+    run("systemctl", "start", UNITS[1])
+    wait_for(lambda: bool(request("/api/snapshot")), "веб-панель без планировщика")
+    assert unit_pid(UNITS[0]) == 0
+    now = time.time_ns()
+    with contextlib.closing(sqlite3.connect(DB)) as db, db:
+        series_id = db.execute("SELECT id FROM check_series ORDER BY id LIMIT 1").fetchone()[0]
+        for offset, category in enumerate(("address_blocked", "address_unresolved")):
+            db.execute("INSERT INTO measurements (series_id, checked_at_ns, outcome, error_category)"
+                       " VALUES (?, ?, 'infrastructure', ?)", (series_id, now + offset, category))
+        db.execute("""UPDATE check_series SET total=total+2, last_at_ns=?, last_outcome='infrastructure',
+                   last_latency_ns=NULL, last_error_category='address_unresolved' WHERE id=?""", (now + 1, series_id))
+        db.execute("UPDATE subscription_imports SET category='address_blocked'")
+    before = observations()
+    counters = valid_stats()
+    initial_import = settings()["subscription"]["last_operation"]
+    assert initial_import["error_category"] == "address_blocked"
+    bad = subprocess.run(("runuser", "-u", "homevpn", "--", published / "bin/homevpn-status",
+                          "-state-dir", STATE, "-vpn-url", TARGET + "/probe"),
+                         text=True, capture_output=True, timeout=10)
+    assert bad.returncode and json.loads(bad.stdout)["error_category"] == "unsupported_storage_schema"
+    pid_before = unit_pid(UNITS[1])
+    blocked = subprocess.run((CURRENT / "homevpn-admin", "rollback", identifier),
+                             text=True, capture_output=True, timeout=25)
+    assert blocked.returncode and "--normalize-address-events" in blocked.stderr
+    assert unit_pid(UNITS[1]) == pid_before and CURRENT.resolve().name == release_id(first)
+    assert observations() == before
+
+    result = output(CURRENT / "homevpn-admin", "rollback", identifier, "--normalize-address-events")
+    path = next(Path(line.removeprefix("Backup: ")) for line in result.splitlines() if line.startswith("Backup: "))
+    assert observations(path / DB.name) == before
+    assert CURRENT.resolve().name == identifier and unit_pid(UNITS[0]) == 0
+    assert observations() == [
+        (*row[:5], "setup" if row[5] in {"address_blocked", "address_unresolved"} else row[5])
+        for row in before
+    ]
+    assert valid_stats() == counters
+    assert json.loads(request("/api/snapshot"))["summary"]["active"] == 1
+    old_import = settings()["subscription"]["last_operation"]
+    assert old_import["error_category"] == "network" and old_import["counts"] == initial_import["counts"]
+    run(first / "homevpn-admin", "update")
+    assert CURRENT.resolve().name == release_id(first) and unit_pid(UNITS[0]) == 0
+    run("systemctl", "stop", UNITS[1])
+    print("Откат на опубликованную v0.4.0 с сохранением всех измерений и счётчиков подтверждён.", flush=True)
 
 
 def install_and_exercise():
@@ -159,6 +310,9 @@ def install_and_exercise():
     assert snapshot["summary"]["active"] == snapshot["summary"]["success"] == 1
     assert DB.stat().st_mode & 0o777 == 0o600
     check_changed_resolution()
+    exercise_hardening()
+    imported = json.loads(request("/api/settings/subscription", {}, settings()["csrf_token"]))
+    assert imported["accepted"] == 1
     for unit in UNITS:
         pid = unit_pid(unit)
         assert output("ps", "-o", "user=", "-p", str(pid)) == "homevpn"
@@ -196,7 +350,8 @@ def install_and_exercise():
     assert set(rows) <= set(observations()) and DB.stat().st_ino == live_inode
 
     ENV.chmod(0o644)  # Exercise the mode shipped by the previous release.
-    run(update / "homevpn-admin", "update")
+    with separate_watcher():
+        run(update / "homevpn-admin", "update")
     assert ENV.stat().st_mode & 0o777 == 0o600
     wait_for(lambda: confirm(2), "after update")
     assert CURRENT.resolve().name == release_id(update)
@@ -211,6 +366,20 @@ def install_and_exercise():
     run(CURRENT / "homevpn-admin", "rollback", release_id(first))
     wait_for(lambda: confirm(2), "after version rollback")
     assert set(rows) <= set(observations()) and CURRENT.resolve().name == release_id(first)
+    exercise_late_failure(first, update)
+    run("systemctl", "stop", UNITS[1])
+    unavailable = ROOT / "control-unavailable"
+    unavailable.touch()
+    try:
+        log = output(update / "homevpn-admin", "update")
+        assert "контрольная цель недоступна" in log
+        assert CURRENT.resolve().name == release_id(update)
+        assert unit_pid(UNITS[0]) and unit_pid(UNITS[1]) == 0
+    finally:
+        unavailable.unlink()
+    run("systemctl", "start", UNITS[1])
+    wait_for(lambda: confirm(2), "панель после отложенного цикла")
+    run(CURRENT / "homevpn-admin", "rollback", release_id(first))
     view = settings()
     request("/api/settings/monitoring", {"revision": view["monitoring"]["saved"]["revision"],
             "interval_minutes": 1, "parallelism": 3, "timeout_seconds": 10, "control_url": "", "vpn_url": ""}, view["csrf_token"])
@@ -222,6 +391,7 @@ def install_and_exercise():
     assert observations() == backed_up and DB.stat().st_ino != live_inode
     assert ENV.stat().st_mode & 0o777 == 0o600
     assert ENV.read_text() == config and (STATE / "monitor-settings.json").read_bytes() == saved
+    exercise_published_rollback(first)
 
     # PID 1 must refuse startup while a restore checkpoint needs recovery.
     pending = Path("/var/backups/homevpn-monitor/.restore-pending")
@@ -250,4 +420,5 @@ def verify_boot_and_uninstall():
 
 
 if __name__ == "__main__":
+    os.umask(0o077)
     {"exercise": install_and_exercise, "after-boot": verify_boot_and_uninstall}[sys.argv[1]]()

@@ -25,7 +25,8 @@ class HTTPS(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
         else:
-            self.send_response(204)
+            unavailable = self.path == "/control" and (FIXTURE / "control-unavailable").exists()
+            self.send_response(503 if unavailable else 204)
             self.end_headers()
 
     def log_message(self, *_):

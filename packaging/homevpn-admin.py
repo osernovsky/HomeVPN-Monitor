@@ -5,18 +5,23 @@ import contextlib
 import datetime
 import errno
 import fcntl
+import http.client
 import json
+import math
 import os
 import pwd
 import re
 import shutil
 import signal
+import socket
 import sqlite3
 import stat
+import struct
 import subprocess
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 APP = Path("/opt/homevpn-monitor")
 CURRENT = APP / "current"
@@ -424,16 +429,96 @@ def publish_backup(snapshot, release):
     snapshot.rename(destination)
     fsync_path(BACKUPS)
     print(f"Backup: {destination}", flush=True)
+    return destination
 
 
-def backup_state(release):
+LEGACY_ADDRESS_RELEASE = "v0.4.0-449fb2455a0b35f129d3a46504956b2e7e5e2234"
+ADDRESS_COLUMNS = (
+    ("measurements", "error_category", "setup"),
+    ("check_series", "last_error_category", "setup"),
+    ("subscription_imports", "category", "network"),
+)
+ADDRESS_EVENTS = ("address_blocked", "address_unresolved")
+
+
+def legacy_address_count(connection):
+    return sum(connection.execute(f"SELECT count(*) FROM {table} WHERE {column} IN (?, ?)",
+                                  ADDRESS_EVENTS).fetchone()[0] for table, column, _ in ADDRESS_COLUMNS)
+
+
+def require_compatible_rollback(release, normalize):
+    if release.name != LEGACY_ADDRESS_RELEASE:
+        if normalize:
+            raise ValueError("преобразование категорий предназначено для опубликованной v0.4.0")
+        return
+    if normalize:
+        return
+    # Предварительный отказ возможен до остановки служб; снимок после остановки проверяется повторно.
+    with directory(STATE, account(), 0o700) as state:
+        missing = inspect(state, DATABASE) is None
+    if missing:
+        return
+    query = " + ".join(f"(SELECT count(*) FROM {table} WHERE {column} IN (?, ?))"
+                       for table, column, _ in ADDRESS_COLUMNS)
+    child = """
+import sqlite3, sys
+from pathlib import Path
+path, query, *categories = sys.argv[1:]
+with sqlite3.connect(Path(path).as_uri() + '?mode=ro', uri=True, timeout=3) as db:
+    db.execute('PRAGMA query_only=ON')
+    print(db.execute('SELECT ' + query, categories).fetchone()[0])
+"""
+    if int(run_state_python(child, query, *(ADDRESS_EVENTS * len(ADDRESS_COLUMNS)))):
+        raise ValueError("v0.4.0 не читает новые категории. Для подтверждённого отката укажите "
+                         "--normalize-address-events")
+
+
+def normalize_legacy_database(snapshot, state_fd, expected):
+    # Преобразуем только проверенную копию. До подмены оригинал доступен в резервной копии.
+    with tempfile.TemporaryDirectory(dir=BACKUPS, prefix=".normalize-") as work, \
+            tempfile.TemporaryDirectory(dir=STATE.parent) as stage_dir, directory(Path(stage_dir)) as stage:
+        converted = Path(work) / DATABASE
+        copy_database(snapshot / DATABASE, converted)
+        with db_connection(converted, "rw") as db:
+            if db.execute("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger')").fetchone()[0]:
+                raise ValueError("SQLite содержит неожиданные триггеры, преобразование остановлено")
+            db.execute("BEGIN IMMEDIATE")
+            for table, outcome, category in (("measurements", "outcome", "error_category"),
+                                             ("check_series", "last_outcome", "last_error_category")):
+                if db.execute(f"SELECT EXISTS(SELECT 1 FROM {table} WHERE {category} IN (?, ?) "
+                              f"AND {outcome} <> 'infrastructure')", ADDRESS_EVENTS).fetchone()[0]:
+                    raise ValueError("преобразование применимо только к инфраструктурным событиям")
+            for table, column, fallback in ADDRESS_COLUMNS:
+                db.execute(f"UPDATE {table} SET {column}=? WHERE {column} IN (?, ?)",
+                           (fallback, *ADDRESS_EVENTS))
+            verify_database(db)
+            db.commit()
+        with directory(converted.parent) as source, file_in(source, DATABASE) as data:
+            write_file(stage, DATABASE, data, owner=account())
+        check_state_identity(state_fd)
+        reject_sidecars(state_fd)
+        if expected != record_files(state_fd, STATE_FILES + SIDECARS):
+            raise ValueError("рабочие данные изменились до преобразования категорий")
+        os.replace(DATABASE, DATABASE, src_dir_fd=stage, dst_dir_fd=state_fd)
+        os.fsync(state_fd)
+    print("Категории преобразованы для v0.4.0. Измерения и счётчики сохранены.", flush=True)
+
+
+def backup_state(release, *, legacy_normalize=None, require_database=True):
     with tempfile.TemporaryDirectory(dir=BACKUPS, prefix=".pending-") as work, state_access() as (state_fd, config_fd):
         snapshot = Path(work) / "snapshot"
         snapshot.mkdir(mode=0o700)
-        stage_state(state_fd, config_fd, snapshot, require_database=True)
+        expected = record_files(state_fd, STATE_FILES + SIDECARS)
+        stage_state(state_fd, config_fd, snapshot, require_database=require_database)
         check_state_identity(state_fd)
-        publish_backup(snapshot, release)
-
+        saved = publish_backup(snapshot, release)
+        if legacy_normalize is not None and (saved / DATABASE).is_file():
+            with db_connection(saved / DATABASE, "ro") as db:
+                needs_normalization = legacy_address_count(db) > 0
+            if needs_normalization and not legacy_normalize:
+                raise ValueError("для отката на v0.4.0 требуется --normalize-address-events")
+            if needs_normalization:
+                normalize_legacy_database(saved, state_fd, expected)
 
 def stop_services():
     systemctl("stop", *reversed(UNITS))
@@ -453,6 +538,233 @@ def start_services(active):
             systemctl("is-active", "--quiet", unit)
 
 
+def unit_identity(unit, release):
+    properties = ("Id", "ActiveState", "SubState", "MainPID", "ExecMainStartTimestampMonotonic",
+                  "InvocationID", "ControlGroup", "FragmentPath")
+    result = subprocess.run(("systemctl", "show", unit, *(f"--property={key}" for key in properties)),
+                            capture_output=True, text=True, timeout=5, check=True)
+    view = dict(line.split("=", 1) for line in result.stdout.splitlines())
+    pid = int(view.get("MainPID", 0))
+    if (view.get("Id") != unit or view.get("ActiveState") != "active"
+            or view.get("SubState") != "running" or pid <= 1
+            or view.get("FragmentPath") != str(SYSTEMD / unit)
+            or not re.fullmatch(r"[0-9a-f]{32}", view.get("InvocationID", ""))
+            or not view.get("ControlGroup")):
+        raise ValueError(f"{unit}: systemd не подтверждает работающий экземпляр")
+    process = Path("/proc") / str(pid)
+    stat_fields = (process / "stat").read_text().rsplit(")", 1)[1].split()
+    start_ticks = int(stat_fields[19])
+    started_us = int(view["ExecMainStartTimestampMonotonic"])
+    if started_us <= 0 or abs(start_ticks / os.sysconf("SC_CLK_TCK") - started_us / 1e6) > 3:
+        raise ValueError(f"{unit}: время запуска процесса отличается от systemd")
+    groups = {line.split(":", 2)[2] for line in (process / "cgroup").read_text().splitlines()}
+    if view["ControlGroup"] not in groups:
+        raise ValueError(f"{unit}: процесс находится в другом cgroup")
+    executable = release / "bin" / unit.removesuffix(".service")
+    if not os.path.samefile(process / "exe", executable) or not os.path.samefile(process / "cwd", STATE):
+        raise ValueError(f"{unit}: исполняемый файл или рабочий каталог отличается")
+    args = os.fsdecode((process / "cmdline").read_bytes()).rstrip("\0").split("\0")
+    if process_arg(args, "-state-dir") != str(STATE):
+        raise ValueError(f"{unit}: используется другой каталог состояния")
+    if unit == UNITS[0]:
+        verify_watcher_lock(process)
+    return (pid, start_ticks, view["InvocationID"]), args
+
+
+def process_arg(args, name):
+    hits = [index for index, value in enumerate(args) if value == name]
+    if len(hits) != 1 or hits[0] + 1 == len(args):
+        raise ValueError(f"не удалось подтвердить аргумент {name}")
+    return args[hits[0] + 1]
+
+
+def verify_watcher_lock(process):
+    lease = STATE / "watch.lock"
+    with directory(STATE, account(), 0o700) as fd, file_in(fd, lease.name, account()):
+        for item in (process / "fd").iterdir():
+            try:
+                if os.path.samefile(item, lease):
+                    locks = (process / "fdinfo" / item.name).read_text().splitlines()
+                    if any(re.match(r"lock:\s+\d+: FLOCK\s+ADVISORY\s+WRITE\s", line) for line in locks):
+                        return
+            except FileNotFoundError:
+                continue
+    raise ValueError("планировщик не удерживает блокировку каталога состояния")
+
+
+def watch_confirmation(pid, args):
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(1)
+        client.connect(str(STATE / "watch.sock"))
+        peer = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+        peer_pid, peer_uid, _ = struct.unpack("3i", peer)
+        if (peer_pid, peer_uid) != (pid, account()[0]):
+            raise ValueError("Unix-сокет принадлежит другому экземпляру планировщика")
+        with client.makefile("rb") as response:
+            confirmed = json.loads(response.read(16384))
+    if (confirmed.get("subscription") != process_arg(args, "-subscription") or confirmed.get("reload_error")
+            or confirmed.get("xray_path") != process_arg(args, "-xray")):
+        raise ValueError("планировщик не подтвердил подписку, настройки или путь Xray")
+    settings = confirmed["settings"]
+    with directory(STATE, account(), 0o700) as fd, file_in(
+            fd, "monitor-settings.json", account(), optional=True) as saved:
+        if saved is not None:
+            current = json.loads(saved.read(16384))
+            if current["revision"] != confirmed["revision"] or current["settings"] != settings:
+                raise ValueError("планировщик ещё не подтвердил сохранённую ревизию")
+        elif confirmed["revision"]:
+            raise ValueError("планировщик подтвердил отсутствующую ревизию")
+    return confirmed
+
+
+def web_readiness(args, confirmation):
+    address = process_arg(args, "-listen")
+    origin = urlsplit(f"http://{address}")
+    conn = http.client.HTTPConnection(origin.hostname, origin.port, timeout=3)
+    try:
+        conn.request("GET", "/", headers={"Host": address})
+        response = conn.getresponse()
+        if response.status != 200 or "text/html" not in response.headers.get("Content-Type", ""):
+            raise ValueError("веб-панель не вернула HTML")
+        if b"HomeVPN Monitor" not in response.read(65536):
+            raise ValueError("веб-панель вернула другой документ")
+        api = {}
+        for path in ("/api/settings", "/api/snapshot"):
+            conn.request("GET", path, headers={"Host": address})
+            response = conn.getresponse()
+            if response.status != 200:
+                raise ValueError(f"{path}: HTTP {response.status}")
+            api[path] = json.loads(response.read(32 << 20))
+        if not isinstance(api["/api/snapshot"]["nodes"], list):
+            raise ValueError("веб-панель не вернула числовой снимок")
+        if confirmation is not None:
+            monitoring = api["/api/settings"]["monitoring"]
+            if monitoring["state"] != "applied" or monitoring["applied"]["revision"] != confirmation["revision"]:
+                raise ValueError("веб-панель не видит подтверждённую ревизию планировщика")
+    finally:
+        conn.close()
+
+
+def state_observations(start_ns, subscription):
+    # SQLite открывает процесс пользователя сервиса. В stdout передаются только счётчики.
+    helper = """
+import json, sqlite3, sys
+from pathlib import Path
+database, subscription, start = sys.argv[1:]
+with sqlite3.connect(Path(database).as_uri() + '?mode=ro', uri=True, timeout=2) as db:
+    db.execute('PRAGMA query_only=ON')
+    nodes = db.execute('SELECT count(*) FROM nodes WHERE subscription_name=? AND active=1',
+                       (subscription,)).fetchone()[0]
+    present = db.execute('SELECT EXISTS(SELECT 1 FROM subscriptions WHERE name=?)',
+                         (subscription,)).fetchone()[0]
+    observations = db.execute('''SELECT EXISTS(SELECT 1 FROM measurements m
+        JOIN check_series s ON s.id=m.series_id
+        WHERE m.checked_at_ns>=? AND s.subscription_name=?)''', (int(start), subscription)).fetchone()[0]
+    print(json.dumps([nodes, present, observations]))
+"""
+    return json.loads(run_state_python(helper, subscription, str(start_ns)))
+
+
+def run_state_python(code, *args):
+    uid, gid = account()
+    result = subprocess.run(("/usr/bin/python3", "-I", "-c", code, str(STATE / DATABASE), *args),
+                            capture_output=True, text=True, user=uid, group=gid, extra_groups=[],
+                            timeout=5, check=False)
+    if result.returncode:
+        raise ValueError("не удалось проверить состояние SQLite от имени пользователя сервиса")
+    return result.stdout
+
+def verify_xray(path):
+    uid, gid = account()
+    env = {key: value for key, value in os.environ.items()
+           if key.upper().replace(".", "_") not in {"XRAY_LOCATION_CONFDIR", "XRAY_BROWSER_DIALER"}}
+    result = subprocess.run((path, "run", "-test", "-config", "stdin:"),
+                            input='{"outbounds":[{"protocol":"blackhole"}]}\n',
+                            text=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=env, user=uid, group=gid, extra_groups=[], timeout=10)
+    if result.returncode:
+        raise ValueError("проверочный запуск Xray завершился ошибкой")
+
+
+EXTERNAL_PROBE_ERRORS = {"timeout", "https_request", "http_status", "tls",
+                         "address_blocked", "address_unresolved", "network"}
+
+
+def cycle_readiness(unit_identity, start_ns, subscription):
+    pid, _, invocation = unit_identity
+    result = subprocess.run(("journalctl", "--no-pager", "-q", "-o", "cat", "-n", "16",
+                             f"_SYSTEMD_INVOCATION_ID={invocation}", f"_PID={pid}"),
+                            capture_output=True, text=True, timeout=5, check=True)
+    for line in reversed(result.stdout.splitlines()):
+        try:
+            cycle = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(cycle, dict) or "active" not in cycle or cycle.get("status") == "cancelled":
+            continue
+        _, present, observations = state_observations(start_ns, subscription)
+        categories = cycle.get("categories", {})
+        if not present and "subscription_not_found" in categories:
+            return "без подписки"
+        if cycle["status"] == "skipped" and cycle.get("control_error") in EXTERNAL_PROBE_ERRORS:
+            return "контрольная цель недоступна, измерения отложены"
+        if cycle["status"] != "complete":
+            raise ValueError("новый цикл планировщика завершился внутренней ошибкой")
+        if cycle.get("stored", 0) > 0 and not observations:
+            raise ValueError("новый цикл сообщил о записи без новых измерений SQLite")
+        if cycle["active"] == 0:
+            return "без активных узлов"
+        handled = {"control_failed", "unsupported_vless", "xray_config"} | EXTERNAL_PROBE_ERRORS
+        if cycle.get("stored", 0) == 0 or ((cycle["infrastructure"] or cycle["unsupported"])
+                and not (cycle["success"] or cycle["failure"]) and set(categories) - handled):
+            raise ValueError("в новом цикле наблюдаются только внутренние ошибки")
+        return "новый цикл и измерения подтверждены"
+    return None
+
+
+def start_and_check(active, release):
+    start_ns = time.time_ns()
+    if not active:
+        return
+    systemctl("start", *active)
+    startup = time.monotonic() + 15
+    while True:
+        try:
+            evidence = {unit: unit_identity(unit, release) for unit in active}
+            identity, args = evidence[UNITS[0]] if UNITS[0] in evidence else (None, None)
+            confirmed = watch_confirmation(identity[0], args) if identity else None
+            if UNITS[1] in evidence:
+                web_readiness(evidence[UNITS[1]][1], confirmed)
+            break
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, http.client.HTTPException) as error:
+            if time.monotonic() >= startup:
+                reason = str(error) if isinstance(error, ValueError) and type(error) is ValueError else type(error).__name__
+                raise ValueError(f"службы не готовы: {reason}") from error
+            time.sleep(0.25)
+    if not confirmed:
+        print("Готовность подтверждена для веб-панели. Планировщик был выключен.", flush=True)
+        return
+    verify_xray(confirmed["xray_path"])
+    nodes, _, _ = state_observations(start_ns, confirmed["subscription"])
+    settings = confirmed["settings"]
+    # Сначала поочерёдная проверка конфигураций, затем проверки VPN группами.
+    interval = settings["interval_ns"] / 1e9
+    timeout = settings["timeout_ns"] / 1e9
+    parallel = settings["parallelism"]
+    budget = min(900, max(20, interval + (nodes + math.ceil(nodes / parallel) + 2) * timeout + 10))
+    deadline = time.monotonic() + budget
+    while time.monotonic() < deadline:
+        for unit, (expected, _) in evidence.items():
+            if unit_identity(unit, release)[0] != expected:
+                raise ValueError(f"{unit}: экземпляр сменился во время проверки готовности")
+        state = cycle_readiness(identity, start_ns, confirmed["subscription"])
+        if state is not None:
+            print(f"Готовность планировщика: {state}.", flush=True)
+            return
+        time.sleep(0.5)
+    print("Службы запущены. Новый цикл ещё не подтверждён в пределах времени проверки.", flush=True)
+
+
 def with_stopped_services(action):
     active = active_services()
     try:
@@ -462,8 +774,9 @@ def with_stopped_services(action):
         start_services(active)
 
 
-def change_release(previous, release):
+def change_release(previous, release, *, normalize=False):
     installed_build(release)
+    require_compatible_rollback(release, normalize)
     restrict_env()
     if previous == release:
         print(release.name)
@@ -472,13 +785,16 @@ def change_release(previous, release):
     switched = False
     try:
         stop_services()
-        backup_state(previous)
+        legacy = normalize if release.name == LEGACY_ADDRESS_RELEASE else None
+        backup_state(previous, legacy_normalize=legacy, require_database=False)
         switched = True
         activate(release)
-        start_services(active)
+        start_and_check(active, release)
     except BaseException:
         if switched:
             stop_services()
+            backup_state(release)
+            require_compatible_rollback(previous, False)
             activate(previous)
         start_services(active)
         raise
@@ -603,11 +919,12 @@ def restore(source, release):
             committing = True
             install_snapshot(inbound, state_fd, config_fd, expected)
             clear_restore()
-        start_services(active)
+        start_and_check(active, release)
         completed = True
     except BaseException:
         if committing and not pending_restore():
             stop_services()
+            backup_state(release)
             mark_restore(work, active)
         if pending_restore():
             recover_restore()
@@ -654,7 +971,9 @@ def admin():
     commands = parser.add_subparsers(dest="action", required=True)
     for name in ("install", "update", "backup", "uninstall", "recover"):
         commands.add_parser(name)
-    commands.add_parser("rollback").add_argument("release")
+    rollback = commands.add_parser("rollback")
+    rollback.add_argument("release")
+    rollback.add_argument("--normalize-address-events", action="store_true")
     commands.add_parser("restore").add_argument("directory", type=Path)
     args = parser.parse_args()
     if os.geteuid() != 0 or not Path("/run/systemd/system").is_dir():
@@ -685,7 +1004,7 @@ def admin():
             elif args.action == "rollback":
                 if not RELEASE_ID.fullmatch(args.release):
                     raise ValueError("unknown installed release")
-                change_release(previous, RELEASES / args.release)
+                change_release(previous, RELEASES / args.release, normalize=args.normalize_address_events)
             elif args.action == "backup":
                 restrict_env()
                 with_stopped_services(lambda: backup_state(previous))
@@ -702,7 +1021,7 @@ def admin():
                 systemctl("daemon-reload")
                 with directory(APP):
                     shutil.rmtree(APP)
-    except (OSError, ValueError, sqlite3.Error, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as error:
         parser.exit(1, f"Maintenance failed ({type(error).__name__}): {error}\n")
 
 
