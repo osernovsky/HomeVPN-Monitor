@@ -22,10 +22,11 @@ WEB = "http://127.0.0.1:18080"
 TARGET = "https://11.0.0.2:19080"
 HOSTS = Path("/etc/hosts")
 NODE = "node.fixture.invalid"
+# PrivateTmp создаёт доступный для записи /tmp до включения ProtectSystem=strict.
 HARDENING = (
+    ("PrivateTmp", "no", "yes"),
     ("ProtectSystem", "no", "strict"),
     ("ProtectHome", "no", "yes"),
-    ("PrivateTmp", "no", "yes"),
     ("ProtectKernelTunables", "no", "yes"),
     ("ProtectControlGroups", "no", "yes"),
     ("RestrictAddressFamilies", "", "AF_UNIX AF_INET AF_INET6 AF_NETLINK"),
@@ -116,6 +117,7 @@ def exercise_hardening():
                 variant.append(f"{name}={value}")
         for path in paths:
             path.write_text("\n".join(variant) + "\n")
+            path.chmod(0o644)
         run("systemctl", "daemon-reload")
         before = successes()
         run("systemctl", "restart", *UNITS)
