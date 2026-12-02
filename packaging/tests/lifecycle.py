@@ -105,10 +105,17 @@ def check_changed_resolution():
         HOSTS.write_text(hosts)
 
 
+def security_report(heading):
+    lines = output("systemd-analyze", "security", "--no-pager", *UNITS).splitlines()
+    scores = [line.strip() for line in lines if "Overall exposure level" in line]
+    assert len(scores) == len(UNITS)
+    print(heading, *scores, sep="\n", flush=True)
+
+
 def exercise_hardening():
     # Каждый шаг запускает оба настоящих сервиса и ждёт новые данные SQLite.
     paths = [Path("/etc/systemd/system") / (unit + ".d") / "isolation.conf" for unit in UNITS]
-    for count in range(1, len(HARDENING) + 1):
+    for count in range(len(HARDENING) + 1):
         variant = ["[Service]"]
         for index, (name, disabled, enabled) in enumerate(HARDENING):
             if name == "RestrictAddressFamilies":
@@ -124,12 +131,15 @@ def exercise_hardening():
         wait_for(confirm, "подтверждение настроек после включения изоляции")
         wait_for(lambda: successes() > before, "новое измерение при поэтапном включении изоляции", 40)
         assert json.loads(request("/api/snapshot"))["summary"]["active"] == 1
-        print("Проверено в systemd:", HARDENING[count - 1][0], flush=True)
+        if count:
+            print("Проверено в systemd:", HARDENING[count - 1][0], flush=True)
+        else:
+            security_report("Оценка systemd до дополнительных ограничений")
     for path in paths:
         path.unlink()
     run("systemctl", "daemon-reload")
     run("systemd-analyze", "verify", *UNITS)
-    run("systemd-analyze", "security", "--no-pager", *UNITS)
+    security_report("Оценка systemd после включения ограничений")
 
     # Статический oneshot запускается через PID 1 даже в госте без системной D-Bus шины.
     unit = "homevpn-fixture-probes.service"
@@ -137,7 +147,9 @@ def exercise_hardening():
     profile.write_text("\n".join([
         "[Unit]", "Description=Синтетические проверки транспортов Xray",
         "[Service]", "Type=oneshot", "User=homevpn", "Group=homevpn", "NoNewPrivileges=yes",
-        "Environment=HOMEVPN_TEST_XRAY=/fixture/xray",
+        # TestXrayProbe исполняет временную обёртку. Docker монтирует обычный /tmp с noexec.
+        "StateDirectory=homevpn-fixture-probes", "StateDirectoryMode=0700",
+        "Environment=HOMEVPN_TEST_XRAY=/fixture/xray TMPDIR=/var/lib/homevpn-fixture-probes",
         *(f"{name}={enabled}" for name, _, enabled in HARDENING),
         f"ExecStart={ROOT / 'probe-integration.test'} -test.v -test.run=TestXray(Probe|PinnedTransports)",
     ]) + "\n")
