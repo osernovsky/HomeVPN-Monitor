@@ -86,6 +86,7 @@ def install_and_exercise():
     run(first / "homevpn-admin", "install")
     run("systemd-analyze", "verify", *UNITS)
     assert not DB.exists() and STATE.stat().st_mode & 0o777 == 0o700
+    assert ENV.stat().st_mode & 0o777 == 0o600
     assert output(CURRENT / "bin/homevpn-watch", "--version") == (
         "HomeVPN Monitor " + release_id(first).replace("-", " (", 1) + ")"
     )
@@ -129,7 +130,9 @@ def install_and_exercise():
     assert snapshot["summary"]["active"] == snapshot["summary"]["success"] == 1
     assert DB.stat().st_mode & 0o777 == 0o600
     for unit in UNITS:
-        assert output("ps", "-o", "user=", "-p", str(unit_pid(unit))) == "homevpn"
+        pid = unit_pid(unit)
+        assert output("ps", "-o", "user=", "-p", str(pid)) == "homevpn"
+        assert TARGET.encode() not in (Path("/proc") / str(pid) / "cmdline").read_bytes()
 
     view = settings()
     request("/api/settings/monitoring", {"revision": "", "interval_minutes": 1,
@@ -162,7 +165,9 @@ def install_and_exercise():
     assert ENV.read_text() == config and (STATE / "monitor-settings.json").read_bytes() == saved
     assert set(rows) <= set(observations()) and DB.stat().st_ino == live_inode
 
+    ENV.chmod(0o644)  # Exercise the mode shipped by the previous release.
     run(update / "homevpn-admin", "update")
+    assert ENV.stat().st_mode & 0o777 == 0o600
     wait_for(lambda: confirm(2), "after update")
     assert CURRENT.resolve().name == release_id(update)
     assert ENV.read_text() == config and (STATE / "monitor-settings.json").read_bytes() == saved
@@ -184,9 +189,16 @@ def install_and_exercise():
     run("systemctl", "stop", *UNITS)
     ENV.write_text(config.replace("HOMEVPN_TIMEOUT=10s", "HOMEVPN_TIMEOUT=11s"))
     run(CURRENT / "homevpn-admin", "restore", backup)
-    assert observations() == backed_up and DB.stat().st_ino == live_inode
+    assert observations() == backed_up and DB.stat().st_ino != live_inode
+    assert ENV.stat().st_mode & 0o777 == 0o600
     assert ENV.read_text() == config and (STATE / "monitor-settings.json").read_bytes() == saved
 
+    # PID 1 must refuse startup while a restore checkpoint needs recovery.
+    pending = Path("/var/backups/homevpn-monitor/.restore-pending")
+    pending.mkdir(mode=0o700)
+    run("systemctl", "start", *UNITS)
+    assert all(unit_pid(unit) == 0 for unit in UNITS)
+    pending.rmdir()
     # Leave enabled services stopped. The harness stops and cold-starts PID 1.
     run("systemctl", "is-enabled", *UNITS)
     (ROOT / "before-boot").write_text(str(successes()))
