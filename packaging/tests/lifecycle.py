@@ -326,23 +326,10 @@ def exercise_published_rollback(first):
     print("Откат на опубликованную v0.4.0 с сохранением всех измерений и счётчиков подтверждён.", flush=True)
 
 
-def install_and_exercise():
-    first = ROOT / "initial"
-    update = ROOT / "update"
-    assert release_id(first).startswith("v0.4.1-")
-    assert not Path("/usr/bin/go").exists() and not Path("/usr/bin/node").exists()
-    assert output("ps", "-p", "1", "-o", "comm=") == "systemd"
-    run(first / "homevpn-admin", "install")
-    run("systemd-analyze", "verify", *UNITS)
-    assert not DB.exists() and STATE.stat().st_mode & 0o777 == 0o700
-    assert ENV.stat().st_mode & 0o777 == 0o600
-    assert output(CURRENT / "bin/homevpn-watch", "--version") == (
-        "HomeVPN Monitor " + release_id(first).replace("-", " (", 1) + ")"
-    )
-
+def prepare_https_fixture(listen="127.0.0.1:8080"):
     config = ENV.read_text()
     for before, after in {
-        "HOMEVPN_LISTEN=127.0.0.1:8080": "HOMEVPN_LISTEN=127.0.0.1:18080",
+        f"HOMEVPN_LISTEN={listen}": "HOMEVPN_LISTEN=127.0.0.1:18080",
         "HOMEVPN_XRAY=/opt/xray-core/v26.11.9/xray": "HOMEVPN_XRAY=/fixture/xray",
         "HOMEVPN_INTERVAL=5m": "HOMEVPN_INTERVAL=1m",
         "HOMEVPN_PARALLEL=3": "HOMEVPN_PARALLEL=1",
@@ -369,6 +356,23 @@ def install_and_exercise():
     run("systemctl", "start", "homevpn-fixture.service")
     wait_for(lambda: output("curl", "-fsS", "--cacert", ROOT / "cert.pem", TARGET + "/subscription"),
              "synthetic HTTPS source")
+
+
+def install_and_exercise():
+    first = ROOT / "initial"
+    update = ROOT / "update"
+    assert release_id(first).startswith("v0.4.1-")
+    assert not Path("/usr/bin/go").exists() and not Path("/usr/bin/node").exists()
+    assert output("ps", "-p", "1", "-o", "comm=") == "systemd"
+    run(first / "homevpn-admin", "install")
+    run("systemd-analyze", "verify", *UNITS)
+    assert not DB.exists() and STATE.stat().st_mode & 0o777 == 0o700
+    assert ENV.stat().st_mode & 0o777 == 0o600
+    assert output(CURRENT / "bin/homevpn-watch", "--version") == (
+        "HomeVPN Monitor " + release_id(first).replace("-", " (", 1) + ")"
+    )
+
+    prepare_https_fixture()
     run("systemctl", "start", UNITS[1])
     wait_for(settings, "панель до первого импорта")
     assert "ожидает первого импорта" in output(update / "homevpn-admin", "update")

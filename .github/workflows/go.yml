@@ -45,6 +45,11 @@ jobs:
       - name: Go unit tests
         run: go test -count=1 -skip "$XRAY_TEST_PATTERN" ./...
 
+      - name: Go race detector
+        env:
+          CGO_ENABLED: '1'
+        run: go test -race -count=1 -skip "$XRAY_TEST_PATTERN" ./...
+
       - name: Web presentation tests
         run: node --test internal/webpanel/*.test.mjs
 
@@ -107,7 +112,7 @@ jobs:
             xray_asset: Xray-linux-arm64-v8a.zip
             xray_sha256: 64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 18
+    timeout-minutes: 25
     env:
       GOTOOLCHAIN: local
       CGO_ENABLED: '0'
@@ -126,22 +131,12 @@ jobs:
           cache: false
       - name: Build reproducible archives
         run: |
-          # Маркировка кандидата действует только в стенде без тега или изменения рабочей ветки.
-          version_blob=$(printf 'v0.4.1\n' | git hash-object -w --stdin)
-          stage_index="$RUNNER_TEMP/homevpn-candidate-index"
-          GIT_INDEX_FILE="$stage_index" git read-tree HEAD
-          GIT_INDEX_FILE="$stage_index" git update-index --cacheinfo "100644,$version_blob,internal/buildinfo/VERSION"
-          notes_blob=$(printf '# Кандидат v0.4.1\n\nСборка предназначена для испытаний отката.\n' | git hash-object -w --stdin)
-          GIT_INDEX_FILE="$stage_index" git update-index --add --cacheinfo "100644,$notes_blob,docs/RELEASE-v0.4.1.md"
-          candidate_tree=$(GIT_INDEX_FILE="$stage_index" git write-tree)
-          candidate=$(git -c user.name=Fixture -c user.email=fixture@example.invalid \
-            commit-tree "$candidate_tree" -p HEAD -m 'Кандидат v0.4.1 для проверки отката')
-          packaging/build-linux.sh "$candidate" "$ARCH" "$RUNNER_TEMP/initial"
-          packaging/build-linux.sh "$candidate" "$ARCH" "$RUNNER_TEMP/repeated"
+          packaging/build-release.sh HEAD "$RUNNER_TEMP/initial"
+          packaging/build-release.sh HEAD "$RUNNER_TEMP/repeated"
           diff -r "$RUNNER_TEMP/initial" "$RUNNER_TEMP/repeated"
-          (cd "$RUNNER_TEMP/initial" && sha256sum --check --strict ./*.sha256)
+          (cd "$RUNNER_TEMP/initial" && sha256sum --check --strict SHA256SUMS)
           simulated_update=$(git -c user.name=Fixture -c user.email=fixture@example.invalid \
-            commit-tree "$candidate_tree" -p "$candidate" -m 'Следующая сборка для испытания обновления')
+            commit-tree "HEAD^{tree}" -p HEAD -m 'Следующая сборка для испытания обновления')
           packaging/build-linux.sh "$simulated_update" "$ARCH" "$RUNNER_TEMP/update"
       - name: Install verified Xray and test on the native architecture
         run: |
@@ -164,5 +159,6 @@ jobs:
             --output "$legacy_archive" "https://github.com/osernovsky/HomeVPN-Monitor/releases/download/v0.4.0/$legacy_name"
           printf '%s  %s\n' "$LEGACY_SHA256" "$legacy_archive" | sha256sum --check --strict
           go test -c -o "$RUNNER_TEMP/probe-integration.test" ./internal/probe
-          packaging/tests/systemd.sh "$RUNNER_TEMP"/initial/*.tar.gz "$RUNNER_TEMP"/update/*.tar.gz \
-            "$RUNNER_TEMP/xray" "$RUNNER_TEMP/probe-integration.test" "$legacy_archive"
+          packaging/tests/systemd.sh "$RUNNER_TEMP/initial/homevpn-monitor-v0.4.1-linux-$ARCH.tar.gz" \
+            "$RUNNER_TEMP"/update/*.tar.gz "$RUNNER_TEMP/xray" "$RUNNER_TEMP/probe-integration.test" \
+            "$legacy_archive" "$RUNNER_TEMP/initial/install-homevpn-v0.4.1.sh" "$RUNNER_TEMP/$XRAY_ASSET"
