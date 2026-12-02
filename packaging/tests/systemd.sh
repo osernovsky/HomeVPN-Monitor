@@ -46,6 +46,9 @@ wait_for_systemd() {
     return 1
 }
 wait_for_systemd
+# Model an archive prepared by the target administrator.
+docker exec "$container" chown -R root:root /fixture
+docker exec "$container" chmod 0755 /fixture
 docker exec "$container" python3 /fixture/admin_security.py
 docker exec "$container" python3 /fixture/lifecycle.py exercise
 docker stop --time 45 "$container"
