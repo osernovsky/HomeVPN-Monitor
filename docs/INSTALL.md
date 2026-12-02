@@ -48,15 +48,18 @@
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
   cd "$work"
-  base='https://github.com/osernovsky/HomeVPN-Monitor/releases/download/v0.4.1'
-  script='install-homevpn-v0.4.1.sh'
+  base='https://github.com/osernovsky/HomeVPN-Monitor/releases/download/v0.5.0'
+  script='install-homevpn-v0.5.0.sh'
   for file in "$script" "$script.sha256"; do
-    runuser -u nobody -- env -i PATH=/usr/bin:/bin       curl --disable --fail --silent --show-error --location         --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60         --max-filesize 1048576 "$base/$file" > "$file"
+    runuser -u nobody -- env -i PATH=/usr/bin:/bin \
+      curl --disable --fail --silent --show-error --location \
+        --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 \
+        --max-filesize 1048576 "$base/$file" > "$file"
   done
   # Проверяем именно загруженный скрипт, имя из .sha256 служит только для сверки.
   read -r digest name extra < "$script.sha256"
   if [ "$name" != "$script" ] || [ -n "$extra" ]; then
-    printf '%s\n' 'Файл SHA-256 не соответствует установщику v0.4.1.'
+    printf '%s\n' 'Файл SHA-256 не соответствует установщику v0.5.0.'
     exit 1
   fi
   printf '%s  %s\n' "$digest" "$script" | sha256sum --check --strict
@@ -64,9 +67,10 @@
 )
 ```
 
-Блок работает после появления файлов в [официальном GitHub Release](https://github.com/osernovsky/HomeVPN-Monitor/releases/tag/v0.4.1).
+Блок работает после появления файлов в [официальном GitHub Release](https://github.com/osernovsky/HomeVPN-Monitor/releases/tag/v0.5.0).
 На чистой машине скрипт загрузит нужную архитектуру и закреплённый Xray,
-установит службы и проверит, что панель отвечает по HTTP. Успешный вывод
+установит службы и проверит, что панель отвечает по HTTP. Для каждой попытки
+загрузки большого архива отводится до 10 минут. Успешный вывод
 содержит адрес панели и сообщение «Планировщик ожидает первую подписку».
 Далее выполни шаги [первого импорта через панель](#первая-подписка-через-веб-панель).
 Чтобы ввести ссылку сразу, добавь `--setup` к последней команде. Нажатие
@@ -81,7 +85,8 @@ ZIP Xray. Оба файла и путь до них должны быть дос
 
 | Что видно | Что проверить |
 | --- | --- |
-| Загрузка вернула HTTP 404 | Проверь доступность файлов v0.4.1 на странице выпусков и точное имя файла. |
+| Загрузка архива прерывается по тайм-ауту | Скачай архивы заранее и укажи их каталог через `--archive-dir`. При обновлении достаточно архива HomeVPN Monitor для своей архитектуры. |
+| Загрузка вернула HTTP 404 | Проверь доступность файлов v0.5.0 на странице выпусков и точное имя файла. |
 | SHA-256, версия, коммит или архитектура не совпадают | Повторно скачай весь комплект одного выпуска. `uname -m` показывает `x86_64` для amd64 или `aarch64` для arm64. |
 | Найдены данные установки | Проверь наличие `/var/lib/homevpn-monitor/` и `/etc/homevpn-monitor/homevpn.env`. Для существующей штатной установки используй раздел об обновлении. |
 | Панель не отвечает | На сервере выполни `ip -br -4 addr`, `ss -ltn`, `systemctl status homevpn-web.service` и `journalctl -u homevpn-web.service -n 50 --no-pager`. Открой в браузере точный адрес из `HOMEVPN_LISTEN` с `http://` и портом. Для доступа с другого устройства адрес сервиса должен принадлежать LXC и быть доступен по LAN или Tailscale. |
@@ -140,9 +145,9 @@ upstream и предоставляй получателям доступ к со
 Пример для amd64. Для arm64 замени суффикс архитектуры.
 
 ```bash
-sha256sum --check --strict homevpn-monitor-v0.4.1-linux-amd64.tar.gz.sha256 &&
-tar -xzf homevpn-monitor-v0.4.1-linux-amd64.tar.gz &&
-cd homevpn-monitor-v0.4.1-linux-amd64 &&
+sha256sum --check --strict homevpn-monitor-v0.5.0-linux-amd64.tar.gz.sha256 &&
+tar -xzf homevpn-monitor-v0.5.0-linux-amd64.tar.gz &&
+cd homevpn-monitor-v0.5.0-linux-amd64 &&
 sudo ./homevpn-admin install
 ```
 
@@ -231,7 +236,7 @@ sudo systemctl restart homevpn-watch.service homevpn-web.service
 
 ## Обновление, резервная копия и откат
 
-Для перехода с действующей v0.4.0 согласуй окно обслуживания. Сверь исходные
+Для перехода с опубликованной v0.4.1 на v0.5.0 согласуй окно обслуживания. Сверь исходные
 статусы, `HOMEVPN_LISTEN`, путь и версию Xray и параметры в веб-панели.
 Зафиксируй количество узлов и измерений. Собственные файлы HTTPS-целей
 за пределами штатного каталога и systemd drop-in сохрани отдельно.
@@ -239,6 +244,8 @@ sudo systemctl restart homevpn-watch.service homevpn-web.service
 путь приватной копии. Для обновления используй блок быстрой установки,
 заменив последнюю строку на `bash "$script" --update`. При использовании
 локальных проверенных архивов добавь `--archive-dir /абсолютный/путь`.
+Используется уже установленный Xray-core. Для обновления достаточно архива
+HomeVPN Monitor своей архитектуры.
 Из проверенного нового архива также можно вызвать `sudo ./homevpn-admin update`.
 
 Команда сохраняет ранее активные службы,
@@ -317,7 +324,7 @@ sudo /opt/homevpn-monitor/current/homevpn-admin recover
 ```bash
 ls /opt/homevpn-monitor/releases/
 sudo /opt/homevpn-monitor/current/homevpn-admin rollback \
-  v0.4.0-0000000000000000000000000000000000000000
+  v0.4.1-4b0bbc2aafa268769643f52d8872a9429a0c6c61
 ```
 
 ### Откат на опубликованную v0.4.0
