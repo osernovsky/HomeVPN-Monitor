@@ -126,12 +126,20 @@ jobs:
           cache: false
       - name: Build reproducible archives
         run: |
-          packaging/build-linux.sh HEAD "$ARCH" "$RUNNER_TEMP/initial"
-          packaging/build-linux.sh HEAD "$ARCH" "$RUNNER_TEMP/repeated"
+          # Маркировка кандидата действует только в стенде без тега или изменения рабочей ветки.
+          version_blob=$(printf 'v0.4.1\n' | git hash-object -w --stdin)
+          stage_index="$RUNNER_TEMP/homevpn-candidate-index"
+          GIT_INDEX_FILE="$stage_index" git read-tree HEAD
+          GIT_INDEX_FILE="$stage_index" git update-index --cacheinfo "100644,$version_blob,internal/buildinfo/VERSION"
+          candidate_tree=$(GIT_INDEX_FILE="$stage_index" git write-tree)
+          candidate=$(git -c user.name=Fixture -c user.email=fixture@example.invalid \
+            commit-tree "$candidate_tree" -p HEAD -m 'Кандидат v0.4.1 для проверки отката')
+          packaging/build-linux.sh "$candidate" "$ARCH" "$RUNNER_TEMP/initial"
+          packaging/build-linux.sh "$candidate" "$ARCH" "$RUNNER_TEMP/repeated"
           diff -r "$RUNNER_TEMP/initial" "$RUNNER_TEMP/repeated"
           (cd "$RUNNER_TEMP/initial" && sha256sum --check --strict ./*.sha256)
           simulated_update=$(git -c user.name=Fixture -c user.email=fixture@example.invalid \
-            commit-tree "$(git rev-parse 'HEAD^{tree}')" -p HEAD -m 'Synthetic update')
+            commit-tree "$candidate_tree" -p "$candidate" -m 'Следующая сборка для испытания обновления')
           packaging/build-linux.sh "$simulated_update" "$ARCH" "$RUNNER_TEMP/update"
       - name: Install verified Xray and test on the native architecture
         run: |

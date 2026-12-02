@@ -18,6 +18,7 @@ import sqlite3
 import stat
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -617,7 +618,7 @@ def watch_confirmation(pid, args):
     return confirmed
 
 
-def web_readiness(args, confirmation):
+def web_readiness(args, confirmation, *, fresh_state=False):
     address = process_arg(args, "-listen")
     origin = urlsplit(f"http://{address}")
     conn = http.client.HTTPConnection(origin.hostname, origin.port, timeout=3)
@@ -632,15 +633,20 @@ def web_readiness(args, confirmation):
         for path in ("/api/settings", "/api/snapshot"):
             conn.request("GET", path, headers={"Host": address})
             response = conn.getresponse()
+            payload = json.loads(response.read(32 << 20))
+            if (path == "/api/snapshot" and fresh_state and response.status == 503
+                    and payload.get("error_category") == "storage_missing"):
+                return "панель ожидает первого импорта"
             if response.status != 200:
                 raise ValueError(f"{path}: HTTP {response.status}")
-            api[path] = json.loads(response.read(32 << 20))
+            api[path] = payload
         if not isinstance(api["/api/snapshot"]["nodes"], list):
             raise ValueError("веб-панель не вернула числовой снимок")
         if confirmation is not None:
             monitoring = api["/api/settings"]["monitoring"]
             if monitoring["state"] != "applied" or monitoring["applied"]["revision"] != confirmation["revision"]:
                 raise ValueError("веб-панель не видит подтверждённую ревизию планировщика")
+        return "веб-панель и снимок доступны"
     finally:
         conn.close()
 
@@ -726,6 +732,7 @@ def start_and_check(active, release):
     start_ns = time.time_ns()
     if not active:
         return
+    fresh_state = UNITS[0] not in active and not (STATE / DATABASE).exists()
     systemctl("start", *active)
     startup = time.monotonic() + 15
     while True:
@@ -734,7 +741,7 @@ def start_and_check(active, release):
             identity, args = evidence[UNITS[0]] if UNITS[0] in evidence else (None, None)
             confirmed = watch_confirmation(identity[0], args) if identity else None
             if UNITS[1] in evidence:
-                web_readiness(evidence[UNITS[1]][1], confirmed)
+                web_state = web_readiness(evidence[UNITS[1]][1], confirmed, fresh_state=fresh_state)
             break
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, http.client.HTTPException) as error:
             if time.monotonic() >= startup:
@@ -742,7 +749,7 @@ def start_and_check(active, release):
                 raise ValueError(f"службы не готовы: {reason}") from error
             time.sleep(0.25)
     if not confirmed:
-        print("Готовность подтверждена для веб-панели. Планировщик был выключен.", flush=True)
+        print(f"Готовность: {web_state}. Планировщик был выключен.", flush=True)
         return
     verify_xray(confirmed["xray_path"])
     nodes, _, _ = state_observations(start_ns, confirmed["subscription"])
@@ -925,8 +932,9 @@ def restore(source, release):
         if committing and not pending_restore():
             stop_services()
             backup_state(release)
-            mark_restore(work, active)
-        if pending_restore():
+            print("Восстановленные данные и новые измерения сохранены. Службы остановлены.",
+                  file=sys.stderr, flush=True)
+        elif pending_restore():
             recover_restore()
         elif stopping:
             start_services(active)

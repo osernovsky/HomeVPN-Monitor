@@ -208,6 +208,37 @@ def exercise_late_failure(first, update):
     wait_for(lambda: confirm(2), "подтверждение после автоматического возврата бинарников")
 
 
+def exercise_late_restore(first, backup):
+    admin = runpy.run_path(str(first / "homevpn-admin"))["restore"].__globals__
+    original = admin["start_and_check"]
+    before = set(observations(backup / DB.name))
+    measured = set()
+
+    def fail_after_readiness(active, release):
+        original(active, release)
+        measured.update(set(observations()) - before)
+        assert measured
+        raise ValueError("синтетический поздний сбой после восстановления")
+
+    admin["start_and_check"] = fail_after_readiness
+    try:
+        try:
+            admin["restore"](backup, CURRENT.resolve())
+        except ValueError as error:
+            assert "синтетический поздний сбой" in str(error), error
+        else:
+            raise AssertionError("ожидался поздний сбой восстановления")
+    finally:
+        admin["start_and_check"] = original
+    assert all(unit_pid(unit) == 0 for unit in UNITS)
+    assert before | measured <= set(observations())
+    backups = Path("/var/backups/homevpn-monitor")
+    preserved = [path for path in backups.iterdir()
+                 if path.is_dir() and (path / "release").is_file() and (path / DB.name).is_file()]
+    assert any(measured <= set(observations(path / DB.name)) for path in preserved)
+    run("systemctl", "start", *UNITS)
+
+
 def exercise_published_rollback(first):
     published = ROOT / "published"
     identifier = release_id(published)
@@ -262,6 +293,7 @@ def exercise_published_rollback(first):
 def install_and_exercise():
     first = ROOT / "initial"
     update = ROOT / "update"
+    assert release_id(first).startswith("v0.4.1-")
     assert not Path("/usr/bin/go").exists() and not Path("/usr/bin/node").exists()
     assert output("ps", "-p", "1", "-o", "comm=") == "systemd"
     run(first / "homevpn-admin", "install")
@@ -288,7 +320,8 @@ def install_and_exercise():
         drop_in = Path("/etc/systemd/system") / (unit + ".d")
         drop_in.mkdir()
         (drop_in / "fixture.conf").write_text(
-            "[Unit]\nWants=homevpn-fixture.service\nAfter=homevpn-fixture.service\n"
+            # Испытание запускает сервисы подряд быстрее штатного ограничения системы.
+            "[Unit]\nStartLimitBurst=40\nWants=homevpn-fixture.service\nAfter=homevpn-fixture.service\n"
             "[Service]\nEnvironment=SSL_CERT_FILE=/fixture/cert.pem\n"
         )
     Path("/etc/systemd/system/homevpn-fixture.service").write_text(
@@ -300,6 +333,12 @@ def install_and_exercise():
     run("systemctl", "start", "homevpn-fixture.service")
     wait_for(lambda: output("curl", "-fsS", "--cacert", ROOT / "cert.pem", TARGET + "/subscription"),
              "synthetic HTTPS source")
+    run("systemctl", "start", UNITS[1])
+    wait_for(settings, "панель до первого импорта")
+    assert "ожидает первого импорта" in output(update / "homevpn-admin", "update")
+    assert not DB.exists() and unit_pid(UNITS[0]) == 0
+    run(CURRENT / "homevpn-admin", "rollback", release_id(first))
+    assert not DB.exists() and unit_pid(UNITS[0]) == 0
     result = run("runuser", "-u", "homevpn", "--", "env", "SSL_CERT_FILE=/fixture/cert.pem",
                  CURRENT / "bin/homevpn-import", "-state-dir", STATE, "-xray", ROOT / "xray",
                  "-url-file", "-", input=TARGET + "/subscription\n", stdout=subprocess.PIPE)
@@ -369,6 +408,7 @@ def install_and_exercise():
     wait_for(lambda: confirm(2), "after version rollback")
     assert set(rows) <= set(observations()) and CURRENT.resolve().name == release_id(first)
     exercise_late_failure(first, update)
+    exercise_late_restore(first, backup)
     run("systemctl", "stop", UNITS[1])
     unavailable = ROOT / "control-unavailable"
     unavailable.touch()
