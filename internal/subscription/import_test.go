@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
+	"net/url"
 	"reflect"
 	"strconv"
 	"strings"
@@ -16,14 +19,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/outbound"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/probe"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testnet"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
 func trustedImporter(server *httptest.Server, timeout time.Duration, limit int64) *Importer {
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	return newImporter(roots, timeout, limit).WithCompatibility(compatibilityFixture{}.resolve)
+	return newImporter(roots, timeout, limit).WithAddressPolicy(testnet.Policy()).WithCompatibility(compatibilityFixture{}.resolve)
 }
 
 type compatibilityFixture struct {
@@ -144,7 +149,7 @@ func TestDownloadFailuresPreserveSnapshot(t *testing.T) {
 func TestTLSAndCancellation(t *testing.T) {
 	server := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(server.Close)
-	importer := NewImporter()
+	importer := NewImporter().WithAddressPolicy(testnet.Policy())
 	if _, err := importer.Refresh(t.Context(), server.URL+"/synthetic-private-token", Snapshot{}); !errors.Is(err, ErrTLS) {
 		t.Fatalf("untrusted TLS was not classified correctly: %v", err)
 	}
@@ -238,4 +243,72 @@ func TestReportAndErrorsAreRedacted(t *testing.T) {
 			t.Fatal("diagnostics leaked private subscription data")
 		}
 	}
+}
+
+func TestPolicyFailurePreservesSubscription(t *testing.T) {
+	previous := Snapshot{Nodes: []Node{{ID: "previous", URI: "synthetic-previous"}}}
+	var downloads atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		downloads.Add(1)
+		fmt.Fprintln(w, link("192.0.2.8", "type=raw&security=tls", "allowed-fixture"),
+			"\n"+link("10.0.0.1", "type=raw&security=tls", "blocked-fixture"))
+	}))
+	defer server.Close()
+	for _, spec := range []struct {
+		importer *Importer
+		want     int32
+	}{
+		{NewImporter(), 0},
+		{trustedImporter(server, time.Second, maxBodyBytes), 1},
+	} {
+		result, err := spec.importer.Refresh(t.Context(), server.URL, previous)
+		if !errors.Is(err, ErrAddressBlocked) || len(result.Snapshot.Nodes) != 1 ||
+			result.Snapshot.Nodes[0].ID != "previous" || result.Report.Committed || downloads.Load() != spec.want {
+			t.Fatalf("policy did not preserve the previous subscription: %v", err)
+		}
+	}
+}
+
+func TestRedirectChecksNewResolutionBeforeConnecting(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.URL.Path != "/start" {
+			t.Error("redirect reached HTTPS after DNS became unsafe")
+		}
+		http.Redirect(w, r, "/next", http.StatusFound)
+	}))
+	t.Cleanup(server.Close)
+	endpoint, err := url.Parse(server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endpoint.Host = net.JoinHostPort("example.com", endpoint.Port())
+	endpoint.Path = "/start"
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	loopback := netip.MustParseAddr("127.0.0.1")
+	var lookups atomic.Int32
+	policy := outbound.Policy{
+		Allow: func(address netip.Addr) bool { return address == loopback },
+		Resolver: subscriptionLookup(func(_ context.Context, _, host string) ([]netip.Addr, error) {
+			if host != "example.com" {
+				return nil, errors.New("unexpected fixture name")
+			}
+			if lookups.Add(1) == 1 {
+				return []netip.Addr{loopback}, nil
+			}
+			return []netip.Addr{netip.MustParseAddr("fd12::1")}, nil
+		}),
+	}
+	_, err = NewImporterWithRoots(roots).WithAddressPolicy(policy).Refresh(t.Context(), endpoint.String(), Snapshot{})
+	if !errors.Is(err, ErrAddressBlocked) || lookups.Load() != 2 || hits.Load() != 1 {
+		t.Fatalf("redirect was not checked against the new answer: %v (%d lookups, %d requests)", err, lookups.Load(), hits.Load())
+	}
+}
+
+type subscriptionLookup func(context.Context, string, string) ([]netip.Addr, error)
+
+func (lookup subscriptionLookup) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	return lookup(ctx, network, host)
 }

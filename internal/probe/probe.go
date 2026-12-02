@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/osernovsky/HomeVPN-Monitor/internal/outbound"
 	"github.com/osernovsky/HomeVPN-Monitor/internal/vless"
 )
 
@@ -22,18 +23,20 @@ import (
 type Code string
 
 const (
-	OK             Code = ""
-	Timeout        Code = "timeout"
-	Cancelled      Code = "cancelled"
-	HTTPSRequest   Code = "https_request"
-	TLS            Code = "tls"
-	HTTPStatus     Code = "http_status"
-	Setup          Code = "setup"
-	Cleanup        Code = "cleanup"
-	XrayMissing    Code = "xray_missing"
-	XrayConfig     Code = "xray_config"
-	XrayValidation Code = "xray_validation"
-	XrayStart      Code = "xray_start"
+	OK                Code = ""
+	Timeout           Code = "timeout"
+	Cancelled         Code = "cancelled"
+	HTTPSRequest      Code = "https_request"
+	TLS               Code = "tls"
+	HTTPStatus        Code = "http_status"
+	Setup             Code = "setup"
+	Cleanup           Code = "cleanup"
+	XrayMissing       Code = "xray_missing"
+	XrayConfig        Code = "xray_config"
+	XrayValidation    Code = "xray_validation"
+	XrayStart         Code = "xray_start"
+	AddressBlocked    Code = "address_blocked"
+	AddressUnresolved Code = "address_unresolved"
 )
 
 type Result struct {
@@ -44,6 +47,7 @@ type Result struct {
 
 type Engine struct {
 	Binary string
+	Policy outbound.Policy
 	Roots  *x509.CertPool // nil uses the system certificate roots.
 }
 
@@ -65,6 +69,9 @@ func (e Engine) Health(ctx context.Context) Code {
 // queued for networking. Exit 23 also covers errors opening the generated file
 // and creating the server. Only a definite outbound build error rejects a node.
 func (e Engine) Validate(ctx context.Context, outbound vless.Outbound) (code Code) {
+	if err := checkVPNOptions(outbound); err != nil {
+		return addressError(err)
+	}
 	if ctx.Err() != nil {
 		return validationInterrupted(ctx)
 	}
@@ -162,10 +169,18 @@ func (o *validationOutput) rejectsOutbound() bool {
 
 // VPN uses one password-protected SOCKS listener and one VLESS outbound.
 // The caller's deadline applies to setup, the request, and any redirects.
-func (e Engine) VPN(ctx context.Context, outbound vless.Outbound, target *url.URL, youtubeRedirects bool) (result Result) {
+func (e Engine) VPN(ctx context.Context, node vless.Outbound, target *url.URL, youtubeRedirects bool) (result Result) {
 	if ctx.Err() != nil {
 		return Result{Code: cancelledOr(ctx, XrayStart)}
 	}
+	if target != nil && !e.Policy.RemoteTarget(target.Hostname()) {
+		return Result{Code: AddressBlocked}
+	}
+	address, err := ResolveVPN(ctx, e.Policy, node)
+	if err != nil {
+		return Result{Code: addressError(err)}
+	}
+	node = pinOutbound(node, address)
 	dir, err := os.MkdirTemp("", "homevpn-probe-")
 	if err != nil {
 		return Result{Code: Setup}
@@ -179,7 +194,7 @@ func (e Engine) VPN(ctx context.Context, outbound vless.Outbound, target *url.UR
 	if err != nil {
 		return Result{Code: Setup}
 	}
-	config, err := writeClientConfig(dir, outbound, proxy)
+	config, err := writeClientConfig(dir, node, proxy)
 	if err != nil {
 		return Result{Code: Setup}
 	}
@@ -225,7 +240,9 @@ func (e Engine) VPN(ctx context.Context, outbound vless.Outbound, target *url.UR
 
 // Direct bypasses both Xray and environment-defined HTTP(S) proxies.
 func Direct(ctx context.Context, target *url.URL, roots *x509.CertPool) Result {
-	return checkHTTPS(ctx, newTransport(roots), target, false)
+	transport := newTransport(roots)
+	transport.DialContext = (outbound.Policy{}).DialContext
+	return checkHTTPS(ctx, transport, target, false)
 }
 
 func cancelledOr(ctx context.Context, code Code) Code {

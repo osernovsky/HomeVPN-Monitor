@@ -1,7 +1,9 @@
 package probe
 
 import (
+	"context"
 	"crypto/x509"
+	"github.com/osernovsky/HomeVPN-Monitor/internal/testnet"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +11,12 @@ import (
 	"sync/atomic"
 	"testing"
 )
+
+func syntheticDirect(ctx context.Context, target *url.URL, roots *x509.CertPool) Result {
+	transport := newTransport(roots)
+	transport.DialContext = testnet.Policy().DialContext
+	return checkHTTPS(ctx, transport, target, false)
+}
 
 func TestDirectHTTPSRequiresTrustedCertificateAnd2xx(t *testing.T) {
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
@@ -32,15 +40,15 @@ func TestDirectHTTPSRequiresTrustedCertificateAnd2xx(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertResult(t, Direct(t.Context(), target, nil), TLS)
+	assertResult(t, syntheticDirect(t.Context(), target, nil), TLS)
 	if hits.Load() != 0 {
 		t.Fatal("an untrusted TLS connection sent a request")
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	assertResult(t, Direct(t.Context(), target, roots), OK)
+	assertResult(t, syntheticDirect(t.Context(), target, roots), OK)
 	target.Path = "/redirect"
-	assertResult(t, Direct(t.Context(), target, roots), HTTPStatus)
+	assertResult(t, syntheticDirect(t.Context(), target, roots), HTTPStatus)
 	if hits.Load() != 2 {
 		t.Fatal("the direct control should make one request without following redirects")
 	}
@@ -51,4 +59,15 @@ func TestMissingEngineReportsFixedCategory(t *testing.T) {
 	if code := engine.Health(t.Context()); code != XrayMissing {
 		t.Fatalf("expected missing executable, got %s", code)
 	}
+}
+
+func TestDirectBlocksLocalDestinationBeforeTLS(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("утечка запроса к локальной цели")
+	}))
+	defer server.Close()
+	target, _ := url.Parse(server.URL)
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	assertResult(t, Direct(t.Context(), target, roots), AddressBlocked)
 }

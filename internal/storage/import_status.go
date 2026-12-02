@@ -79,6 +79,7 @@ func storedImportCategory(value string) string {
 	case subscription.ErrURL, subscription.ErrTimeout, subscription.ErrCancelled, subscription.ErrTLS,
 		subscription.ErrNetwork, subscription.ErrRedirect, subscription.ErrHTTP, subscription.ErrTooLarge,
 		subscription.ErrFormat, subscription.ErrEmpty, subscription.ErrInvalid, subscription.ErrNoUsable,
+		subscription.ErrAddressBlocked, subscription.ErrAddressUnresolved,
 		subscription.ErrXrayRequired, subscription.ErrXrayMissing, subscription.ErrXrayHealth, subscription.ErrXrayStart,
 		subscription.ErrXrayTemporary, subscription.ErrXrayAmbiguous, subscription.ErrXrayTimeout, subscription.ErrXrayChanged:
 		return value

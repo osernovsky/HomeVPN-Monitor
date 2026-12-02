@@ -15,7 +15,9 @@ ENV = Path("/etc/homevpn-monitor/homevpn.env")
 CURRENT = Path("/opt/homevpn-monitor/current")
 UNITS = ("homevpn-watch.service", "homevpn-web.service")
 WEB = "http://127.0.0.1:18080"
-TARGET = "https://127.0.0.1:19080"
+TARGET = "https://11.0.0.2:19080"
+HOSTS = Path("/etc/hosts")
+NODE = "node.fixture.invalid"
 
 
 def run(*args, **kwargs):
@@ -62,6 +64,32 @@ def observations(path=DB):
 
 def successes():
     return sum(row[3] == "success" for row in observations())
+
+
+def valid_stats():
+    with contextlib.closing(sqlite3.connect(DB.as_uri() + "?mode=ro", uri=True)) as db:
+        return db.execute(
+            "SELECT config_id, successes, failures, successful_latency_ns FROM check_series ORDER BY id"
+        ).fetchall()
+
+
+def check_changed_resolution():
+    hosts = HOSTS.read_text()
+    approved = f"11.0.0.2 {NODE}"
+    blocked = f"127.0.0.1 {NODE}"
+    assert approved in hosts
+    baseline = valid_stats()
+    initial_ids = {row[0] for row in observations()}
+    try:
+        # Keep the actual watcher running. Only the fixture's resolved address changes.
+        HOSTS.write_text(hosts.replace(approved, blocked))
+        result = wait_for(lambda: next((row for row in observations()
+                          if row[0] not in initial_ids and row[5] == "address_blocked"), None),
+                          "watcher rejects the synthetic change of resolved address", 75)
+        assert result[3:5] == ("infrastructure", None)
+        assert valid_stats() == baseline
+    finally:
+        HOSTS.write_text(hosts)
 
 
 def unit_pid(unit):
@@ -112,7 +140,8 @@ def install_and_exercise():
         )
     Path("/etc/systemd/system/homevpn-fixture.service").write_text(
         "[Unit]\nDescription=Synthetic loopback targets\n"
-        "[Service]\nExecStart=/usr/bin/python3 /fixture/fixture.py\n"
+        "[Service]\nExecStartPre=/usr/sbin/ip addr replace 11.0.0.2/32 dev lo\n"
+        "ExecStart=/usr/bin/python3 /fixture/fixture.py\n"
     )
     run("systemctl", "daemon-reload")
     run("systemctl", "start", "homevpn-fixture.service")
@@ -129,6 +158,7 @@ def install_and_exercise():
     snapshot = json.loads(request("/api/snapshot"))
     assert snapshot["summary"]["active"] == snapshot["summary"]["success"] == 1
     assert DB.stat().st_mode & 0o777 == 0o600
+    check_changed_resolution()
     for unit in UNITS:
         pid = unit_pid(unit)
         assert output("ps", "-o", "user=", "-p", str(pid)) == "homevpn"

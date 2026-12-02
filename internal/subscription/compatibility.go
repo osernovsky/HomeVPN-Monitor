@@ -60,6 +60,10 @@ type Qualification struct {
 // Qualify never runs a VPN probe. An uncertain result cancels the entire
 // batch, including any workers already running their local tests.
 func (i *Importer) Qualify(ctx context.Context, nodes []Node) (Qualification, error) {
+	return i.qualify(ctx, nodes, false)
+}
+
+func (i *Importer) qualify(ctx context.Context, nodes []Node, checkAddress bool) (Qualification, error) {
 	ctx, deadline := context.WithTimeout(ctx, compatibilityTimeout)
 	defer deadline()
 	if err := compatibilityContextError(ctx); err != nil {
@@ -108,6 +112,13 @@ func (i *Importer) Qualify(ctx context.Context, nodes []Node) (Qualification, er
 					return
 				}
 				runCtx, endRun := context.WithTimeout(testCtx, configTestTimeout)
+				if checkAddress {
+					if _, err := probe.ResolveVPN(runCtx, i.policy, outbound); err != nil {
+						endRun()
+						cancel(policyError(err))
+						return
+					}
+				}
 				code := session.Engine.Validate(runCtx, outbound)
 				if code == probe.XrayConfig && runCtx.Err() == nil {
 					rejected[at] = true
