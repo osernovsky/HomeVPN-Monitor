@@ -1,0 +1,212 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+readonly monitor_version='@VERSION@'
+readonly monitor_commit='@COMMIT@'
+readonly xray_version='v26.11.9'
+readonly app='/opt/homevpn-monitor/current'
+readonly config='/etc/homevpn-monitor/homevpn.env'
+readonly state='/var/lib/homevpn-monitor'
+readonly xray_dir="/opt/xray-core/$xray_version"
+readonly watch=homevpn-watch.service web=homevpn-web.service
+
+usage() {
+    cat <<'HELP'
+Установка HomeVPN Monitor на Ubuntu 24.04 с systemd.
+  --listen IP:PORT  Приватный числовой адрес панели при установке.
+                    По умолчанию 127.0.0.1:8080.
+  --setup           Запросить первую HTTPS-подписку скрытым вводом.
+                    Enter открывает возможность добавить подписку через панель.
+  --update          Обновить существующую установку с резервной копией.
+  --archive-dir DIR Читать архивы из указанного каталога. Суммы проверяются.
+  --help            Показать справку.
+HELP
+}
+
+die() {
+    printf 'Установка остановлена. %s\n' "$*" >&2
+    exit 1
+}
+
+listen=''
+archive_dir=''
+setup=false
+update=false
+while (($#)); do
+    case "$1" in
+        --help|-h) usage; exit 0 ;;
+        --setup) setup=true; shift ;;
+        --update) update=true; shift ;;
+        --listen|--archive-dir)
+            [[ $# -ge 2 && -n $2 && $2 != --* ]] || die "Укажите значение для $1."
+            if [[ $1 == --listen ]]; then listen=$2; else archive_dir=$2; fi
+            shift 2 ;;
+        *) usage >&2; die 'Проверьте параметры команды.' ;;
+    esac
+done
+[[ $(id -u) == 0 ]] || die 'Запустите проверенный скрипт от root в целевой Ubuntu.'
+. /etc/os-release
+[[ $ID == ubuntu && $VERSION_ID == 24.04 && $(cat /proc/1/comm) == systemd ]] ||
+    die 'Требуется Ubuntu 24.04 с systemd в роли PID 1.'
+if [[ $update == true && ( -n $listen || $setup == true ) ]]; then
+    die 'При обновлении действуют прежние настройки. Уберите --listen и --setup.'
+fi
+[[ $setup == false || -t 0 ]] || die 'Для --setup нужна интерактивная консоль. Без флага подписку можно добавить в панели.'
+
+case "$(uname -m)" in
+    x86_64)
+        arch=amd64
+        app_sha='@AMD64_SHA@'
+        xray_asset='Xray-linux-64.zip'
+        xray_sha='b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82' ;;
+    aarch64)
+        arch=arm64
+        app_sha='@ARM64_SHA@'
+        xray_asset='Xray-linux-arm64-v8a.zip'
+        xray_sha='64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be' ;;
+    *) die 'Поддерживаются архитектуры amd64 и arm64.' ;;
+esac
+[[ $app_sha =~ ^[0-9a-f]{64}$ && $monitor_commit =~ ^[0-9a-f]{40}$ ]] ||
+    die 'Нужен установщик, сгенерированный из коммита выпуска.'
+
+lock_dir=/run/homevpn-bootstrap
+if [[ ! -e $lock_dir && ! -L $lock_dir ]]; then
+    mkdir -m 0700 -- "$lock_dir" || [[ -d $lock_dir ]]
+fi
+[[ -d $lock_dir && ! -L $lock_dir && $(stat -c '%u:%g:%a' -- "$lock_dir") == 0:0:700 ]] ||
+    die 'Каталог блокировки установщика должен принадлежать root и иметь права 0700.'
+exec 9>"$lock_dir/installer.lock"
+flock -n 9 || die 'Уже выполняется установка HomeVPN Monitor.'
+if [[ $update == true ]]; then
+    [[ -L $app && -f $config && ! -L $config && -d $state && ! -L $state ]] ||
+        die 'Штатная установка не найдена. Проверьте раздел об обновлении в INSTALL.md.'
+elif [[ -e $app || -L $app || -e $state || -L $state || -e $config || -L $config ]]; then
+    die 'Найдены настройки или данные установки. Для обновления используйте --update.'
+fi
+if ! command -v python3 >/dev/null || ! command -v curl >/dev/null ||
+   [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
+    [[ -z $archive_dir ]] || die 'Для установки из каталога заранее установите python3, curl и ca-certificates.'
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        python3 curl ca-certificates || die 'Не удалось установить системные зависимости Ubuntu.'
+fi
+if [[ -n $archive_dir ]]; then
+    archive_dir=$(realpath -e -- "$archive_dir") || die 'Каталог архивов не найден.'
+fi
+
+[[ -d /opt && ! -L /opt && $(stat -c '%u:%g' -- /opt) == 0:0 ]] &&
+    (( (8#$(stat -c '%a' -- /opt) & 022) == 0 )) ||
+    die 'Каталог /opt должен принадлежать root:root и быть защищён от записи.'
+# /tmp может быть смонтирован с noexec, в том числе в Ubuntu-контейнере.
+work=$(mktemp -d /opt/.homevpn-install.XXXXXXXX)
+chmod 0711 "$work"
+xray_stage=''
+cleanup() {
+    rm -rf -- "$work"
+    if [[ -n $xray_stage ]]; then rm -rf -- "$xray_stage"; fi
+}
+trap cleanup EXIT
+
+archive="homevpn-monitor-$monitor_version-linux-$arch.tar.gz"
+fetch() {
+    local asset=$1 url=$2 sha=$3 target="$work/$1"
+    if [[ -n $archive_dir ]]; then
+        [[ -f $archive_dir/$asset && ! -L $archive_dir/$asset ]] ||
+            die "В указанном каталоге отсутствует обычный файл $asset."
+        prepare copy "$archive_dir/$asset" > "$target" ||
+            die "Не удалось прочитать $asset от непривилегированного пользователя."
+    else
+        local response="$work/$asset.download"
+        local attempt
+        for attempt in 1 2 3; do
+            if runuser -u nobody -- env -i PATH="$PATH" curl --disable --fail --silent --show-error \
+                --location --proto '=https' --proto-redir '=https' --connect-timeout 10 --max-time 60 \
+                --max-filesize 268435456 --output - "$url" > "$response"; then
+                mv -- "$response" "$target"
+                break
+            fi
+        done
+        [[ -f $target ]] || die "Не удалось загрузить $asset по HTTPS. Проверьте сеть и доступность выпуска."
+    fi
+    printf '%s  %s\n' "$sha" "$target" | sha256sum --check --strict --status ||
+        die "SHA-256 файла $asset не совпадает с закреплённой суммой."
+}
+prepare() {
+    local -a runner=()
+    if [[ $1 == copy ]]; then runner=(runuser -u nobody --); fi
+    "${runner[@]}" python3 -I - "$@" <<'PY'
+@ARCHIVE_VALIDATOR@
+PY
+}
+
+if [[ -n $listen ]]; then
+    listen=$(prepare listen "$listen") || die 'Укажите приватный числовой IP и порт 1024–65535.'
+fi
+fetch "$archive" "https://github.com/osernovsky/HomeVPN-Monitor/releases/download/$monitor_version/$archive" "$app_sha"
+package="$work/${archive%.tar.gz}"
+prepare app "$work/$archive" "$package" "$monitor_version" "$monitor_commit" "$arch" ||
+    die 'Не пройдена проверка структуры, версии, коммита или архитектуры HomeVPN Monitor.'
+for binary in "$package"/bin/*; do
+    reported=$(runuser -u nobody -- "$binary" --version) || die 'Не удалось запустить проверку версии приложения.'
+    [[ $reported == "HomeVPN Monitor $monitor_version ($monitor_commit)" ]] ||
+        die 'Версия или коммит исполняемого файла не соответствует выпуску.'
+done
+if [[ $update == true ]]; then
+    "$package/homevpn-admin" update || die 'Обновление не завершено. Проверьте диагностику и журнал systemd.'
+    printf 'Обслуживание %s завершено. Прежние параметры запуска сохранены.\n' "$monitor_version"
+    exit 0
+fi
+
+fetch "$xray_asset" "https://github.com/XTLS/Xray-core/releases/download/$xray_version/$xray_asset" "$xray_sha"
+prepare xray "$work/$xray_asset" "$work/xray" "$arch" || die 'Архив Xray повреждён или имеет другую архитектуру.'
+reported=$(runuser -u nobody -- "$work/xray" version) || die 'Не удалось проверить версию Xray.'
+[[ $reported == "Xray ${xray_version#v} "* ]] || die 'Версия бинарника Xray не соответствует выпуску.'
+if [[ ! -e /opt/xray-core && ! -L /opt/xray-core ]]; then
+    mkdir -m 0755 /opt/xray-core
+fi
+prepare trusted /opt/xray-core || die 'Каталог Xray-core должен принадлежать root и быть защищён от записи.'
+if [[ -e $xray_dir || -L $xray_dir ]]; then
+    prepare trusted "$xray_dir" "$xray_dir/xray" && cmp -s "$work/xray" "$xray_dir/xray" ||
+        die 'Установленный Xray отличается от официального бинарника. Проверьте его вручную.'
+else
+    xray_stage=$(mktemp -d /opt/xray-core/.xray-XXXXXXXX)
+    chmod 0755 "$xray_stage"
+    install -m 0755 "$work/xray" "$xray_stage/xray"
+    install -m 0644 "$work/$xray_asset" "$xray_stage/$xray_asset"
+    mv -T --no-clobber "$xray_stage" "$xray_dir"
+    prepare trusted "$xray_dir" "$xray_dir/xray" && cmp -s "$work/xray" "$xray_dir/xray" ||
+        die 'Не удалось подтвердить установку официального Xray.'
+fi
+
+"$package/homevpn-admin" install || die 'Не удалось установить приложение и службы.'
+if [[ -n $listen ]]; then
+    prepare set-listen "$config" "$listen" || die 'Не удалось применить адрес новой веб-панели.'
+fi
+systemd-analyze verify "$watch" "$web" || die 'Проверьте конфигурацию systemd.'
+systemctl enable --now "$web" || die "Веб-служба не запустилась. Посмотрите journalctl -u $web."
+web_address="http://${listen:-127.0.0.1:8080}/"
+prepare web "$web_address" || die "Веб-панель не ответила. Проверьте её адрес и journalctl -u $web."
+printf 'Установлен HomeVPN Monitor %s. Панель открывается по адресу %s\n' "$monitor_version" "$web_address"
+
+if [[ $setup == true ]]; then
+    subscription=''
+    printf 'Введите HTTPS-ссылку подписки скрытым вводом. Enter пропускает ввод. ' >&2
+    IFS= read -rs subscription || true
+    printf '\n' >&2
+    if [[ -n $subscription ]]; then
+        # В аргументах процессов и на диске нет введённой ссылки.
+        if printf '%s\n' "$subscription" | runuser -u homevpn -- "$app/bin/homevpn-import" \
+            -state-dir "$state" -subscription default -xray "$xray_dir/xray" -url-file -; then
+            unset subscription
+            systemctl enable --now "$watch" || die "Импорт завершён. Посмотрите journalctl -u $watch."
+            printf 'Подписка импортирована, планировщик включён. Состояние видно в панели.\n'
+            exit 0
+        fi
+        unset subscription
+        die 'Импорт не удался. Панель работает. Проверьте HTTPS-ссылку и повторите импорт через настройки.'
+    fi
+fi
+printf '%s\n' 'Планировщик ожидает первую подписку. В настройках панели выберите «Заменить URL» и выполните импорт.'
+printf 'После успешного импорта включите опрос командой systemctl enable --now %s\n' "$watch"
